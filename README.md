@@ -1,0 +1,219 @@
+# 🌿 OpenPlantbook Cards for Home Assistant
+
+Two polished Lovelace cards for the [OpenPlantbook](https://open.plantbook.io/) plant database —
+a **mini wiki** with search, detail view, history, favorites and a personal plant
+**library 🌱** with local-first search and optional AI translation, plus a
+**static plant card** that opens a care modal on click.
+
+Single-file JavaScript · no dependencies · no build step · no server · no API key
+in the frontend · works fully offline with cached data.
+
+---
+
+## ✨ Features
+
+### 1. `custom:openplantbook-wiki-card` — Mini-Wiki
+- 🔍 **Search bar** with live results from the OpenPlantbook integration
+- 📄 **Detail view**: image, metrics table (soil moisture/EC, temperature, air
+  humidity, light), all care texts
+- 🕐 **History** of search terms only (two-stage inline delete confirmation,
+  no `window.confirm`)
+- ⭐ **Favorites** with heart toggles in search results and library
+- 🌱 **Library**: full data snapshots of every plant you open (botanical name,
+  editable display name, image, ALL care texts, ALL measurements, common
+  names, timestamp). Stale badges via `library_refresh_days`, per-entry and
+  global ⟳ refresh, rename with inline edit. The library is NEVER deleted
+  automatically — it is user data.
+- 🔎 **Local-first search**: the library is searched FIRST (case-insensitive
+  substring over display name, common names, botanical name); local hits show
+  up on top with a 🌱 badge, merged with API results without pid duplicates
+- 🤖 **AI translation** of care texts + `common_names` (vernacular names) via
+  your Home Assistant conversation agent (Ollama, OpenAI, etc. — anything that
+  answers `conversation/process`):
+  - two-stage tolerance for small models (strict JSON → line format fallback)
+  - `/no_think` hard-wired in both prompts (no reasoning loops on Qwen3 & co.)
+  - translation caching per plant+language, ⟳ "translate again" force button
+    for corrupted cache entries
+  - `translate_auto` opt-in
+- 🌐 **UI language**: `auto | ru | de | zh | en | fr | es | pt`, runtime
+  dropdown, persisted in the browser. The plant display name follows the UI
+  language without reload (renamed entries stay sacred).
+- 🗑 **Data-cache clear button** (searches, translations, names — user data
+  untouched), two-stage confirmation
+- 🎛 **Visual editor** (config form with German help texts, agent dropdown
+  filled from all `conversation.*` entities)
+- ⚡ **Caching** in browser localStorage (search results, translations, names)
+  — saves API calls and LLM tokens
+
+### 2. `custom:openplantbook-plant-card` — Static plant card
+- Image + title, click opens a modal with description and care tips
+  (± AI translation, same code path as the wiki card)
+- Clicking also creates a library entry; the card title becomes the editable
+  display-name default
+
+---
+
+## 📦 Prerequisites
+
+1. **Integration:** [Olen/home-assistant-openplantbook](https://github.com/Olen/home-assistant-openplantbook)
+   — provides the services `openplantbook.search` / `openplantbook.get` and the
+   entities (`openplantbook.search_result`, `openplantbook.<plant>`).
+   The integration queries the [OpenPlantbook API](https://open.plantbook.io/)
+   (plant database + images). Note: the integration sends your Home Assistant
+   language with requests (option "Send Home Assistant language", default on,
+   integration v1.4.0+); search-result names come back in English — the cards
+   localize via the library display name and AI-generated common names.
+2. **Optional — for AI translation:** any Home Assistant **conversation agent**
+   (e.g. an Ollama conversation entity). Without one, everything except
+   translation works normally. The cards NEVER send sampling parameters to the
+   model — that stays under your server-side control.
+
+---
+
+## 🚀 Installation
+
+### Via HACS (recommended)
+1. HACS → ⋮ → **Custom repositories** → add
+   `https://github.com/illuminaticaxt-glitch/openplantbook-cards` with category
+   **Dashboard** → Add.
+2. Install **OpenPlantbook Cards**.
+3. Restart Home Assistant (or hard-refresh the frontend).
+   Newer HACS versions register the Lovelace resource automatically; otherwise
+   add it manually under *Settings → Dashboards → ⋮ → Resources*:
+   URL `/hacsfiles/openplantbook-cards/openplantbook-wiki-card.js`,
+   type **JavaScript Module**.
+
+### Manual
+1. Download `openplantbook-wiki-card.js`.
+2. *Settings → Dashboards → ⋮ → Resources → Add Resource*:
+   URL `/local/community/openplantbook-cards/openplantbook-wiki-card.js`
+   (or your own path), type **JavaScript Module**.
+3. Hard-refresh (Strg+Shift+R).
+
+> ⚠️ If you previously installed an older version as a raw resource, REMOVE the
+> old resource first — identical card names can only be registered once. The
+> card warns loudly in the browser console when an old resource is still around.
+
+### Verify the loaded version
+Browser console: `window.__openplantbookVersion` must show the current version
+(e.g. `"6.1"`), and the console must print
+`OpenPlantbook-Wiki-Cards v6.1 geladen`.
+
+---
+
+## ⚙️ Configuration
+
+### Wiki card — all options (all optional except `type`)
+
+```yaml
+type: custom:openplantbook-wiki-card
+title: Pflanzen-Wiki
+species_helper: input_text.pflanze
+language: auto
+cache_days: 30
+history_max: 30
+query_min_len: 3
+library_refresh_days: 30
+library_langs: [de, ru]
+agent: conversation.gemma3fix
+translate_auto: false
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `title` | `Pflanzen-Wiki` | Free card title |
+| `species_helper` | – | e.g. `input_text.pflanze` — open an external plant on click (value is treated like a search-result click → also lands in the library) |
+| `language` | `auto` | `auto \| ru \| de \| zh \| en \| fr \| es \| pt`. Only the DEFAULT — the runtime dropdown selection wins and is stored in the browser (`opb_wiki_lang`) |
+| `cache_days` | `30` | Data cache in days. Applies ONLY to searches, translations and names. `-1` = never expire, `0` = data cache off. Favorites, history and library are USER DATA and are never deleted by `cache_days` |
+| `history_max` | `30` | Max search terms in history. `0`/`-1` = unlimited (visual limit 200 + scroll) |
+| `query_min_len` | `3` | Search terms enter history only if at least this long AND the search returned `count > 0`. `0` = no length check |
+| `library_refresh_days` | `30` | Library entries older than this get a ⚠ "stale" badge. `0` = badge off. Entries are never deleted automatically |
+| `library_langs` | – | Power users: YAML list of extra languages. Translation + common names are generated for EACH listed language in the background — one LLM request per language (costs tokens!). Valid: `ru de zh en fr es pt` |
+| `agent` | system assistant | MUST be a conversation agent entity (domain `conversation`, e.g. an "Ollama Conversation" entity — NOT an "AI Task" entity!). `conversation/process` accepts no plain LLM/AI-task entities |
+| `translate_auto` | `false` | Auto-translate care texts in detail/modal view when translatable |
+
+> **Removed in v6:** `initial_query` (prefilled start search). Existing cards
+> with `initial_query` keep working: the field is silently ignored (no error,
+> no search) and disappears when saved via the visual editor.
+
+### Plant card
+
+```yaml
+type: custom:openplantbook-plant-card
+species: monstera deliciosa
+title: Meine Monstera
+image_height: 160
+language: auto
+agent: conversation.gemma3fix
+translate_auto: true
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `species` | **required** | pid exactly as in the search results |
+| `title` | species | Used as editable display-name default in the library (counts as a user choice → `renamed` marker) |
+| `image_height` | `160` | Image height in px |
+| `language` / `agent` / `translate_auto` | – | As in the wiki card; affects the modal |
+
+---
+
+## 💾 Data, caching & privacy
+
+Everything lives in your browser's localStorage:
+
+| Key | Content |
+|---|---|
+| `opb_wiki_cache_v2` | `searches` + `translations` + `names` (data caches, expire via `cache_days` / 🗑 button) **and** `library` + `favorites` + `history` (user data, never auto-deleted) |
+| `opb_wiki_lang` | Persisted runtime language selection |
+
+No server, no API key, no telemetry. The only outbound calls are the standard
+Home Assistant ones: `openplantbook.search`/`get` via the integration and
+optionally `conversation/process` for translations through YOUR agent.
+
+Cache migration between versions is automatic and lossless (user data survives
+updates; cache key unchanged since v2 schema).
+
+---
+
+## 🛠 Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| Card doesn't render / editor missing | Old resource still registered → remove old resource in dashboard settings, hard-refresh. Console must show the current version log |
+| `window.__openplantbookVersion` shows an old value | Browser cache or duplicate resource → swap resource + Strg+Shift+R |
+| Console warns *"bereits registriert"* | Two resources with the same card name — remove the old one |
+| Translation fails | Check the agent: must be a `conversation.*` entity. The console logs the concrete failure cause (stage 1 JSON vs stage 2 line format) |
+| Search finds nothing | Verify the integration (entity `openplantbook.search_result` exists, integration configured) |
+
+---
+
+## 🧪 Development & testing
+
+The card is dependency-free vanilla JS (custom elements, shadow DOM, no Lit,
+no build). The repo ships a standalone test harness:
+
+```
+tests/test-v6-standalone.html
+```
+
+Open it in any browser — it embeds the card code, stubs the Home Assistant
+API (`hass`, `callWS`, `callService`) and seeds the cache, then runs the full
+test suite into `<pre id="results">` (editor round-trip, focus stability,
+display-name language switching, common-names search, force translation,
+cache clearing, `initial_query` removal).
+
+---
+
+## 📜 Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## 🙏 Credits
+
+- Plant data & images: [OpenPlantbook](https://open.plantbook.io/) API
+- Home Assistant integration: [Olen/home-assistant-openplantbook](https://github.com/Olen/home-assistant-openplantbook)
+- Card UI translations: ru, de, zh, en, fr, es, pt built in
+
+## 📄 License
+
+[MIT](LICENSE)
