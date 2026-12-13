@@ -1,0 +1,43 @@
+{
+  "generated": "2026-12-13",
+  "source": "GBIF Species API (api.gbif.org/v1/species/search?rank=GENUS&higherTaxonKey=6), gestreute Offsets 0-9000 a 200, Sample 3800 von 72827 Plantae-Gattungen",
+  "method": "Haeufigkeit des ERSTBUCHSTABENs botanischer Gattungsnamen als Gewichtung fuer den Zufalls-Buchstaben im OpenPlantbook-Random-Modus",
+  "total_genera_in_source": 72827,
+  "sample_size": 3800,
+  "letter_percent": {
+    "A": 8.63,
+    "B": 4.63,
+    "C": 12.47,
+    "D": 5.53,
+    "E": 5.03,
+    "F": 1.55,
+    "G": 4.32,
+    "H": 5.61,
+    "I": 0.92,
+    "J": 0.84,
+    "K": 1.39,
+    "L": 5.05,
+    "M": 5.26,
+    "N": 3.29,
+    "O": 2.5,
+    "P": 11.45,
+    "Q": 0.05,
+    "R": 3.53,
+    "S": 8.71,
+    "T": 5.71,
+    "U": 0.45,
+    "V": 1.05,
+    "W": 1.03,
+    "X": 0.39,
+    "Y": 0.18,
+    "Z": 0.42
+  },
+  "generator_rules": {
+    "letter_choice": "gewichtet nach letter_percent (kumulative Schwellen, Ziehen aus [0,100))",
+    "zero_results": "0 Treffer -> bis zu 3 weitere gewichtete Buchstaben-Versuche",
+    "short_list": "len<=2 -> Eintraege nehmen ohne Geschichts-Check; Index-Picker ueberspringen",
+    "index_cap": "Index IMMER < len(results); nie hoehere Zahlen verwenden",
+    "history": "letzte pids in localStorage (max 20), Wiederholung vermeiden, sonst erlauben",
+    "note": "Gewichte kalibrieren die Buchstabenauswahl; echte Trefferzahlen der OpenPlantbook-Suche sind zur Laufzeit massgeblich"
+  }
+}
