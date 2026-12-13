@@ -11,7 +11,13 @@ Two Lovelace cards for the [OpenPlantbook](https://open.plantbook.io/) plant dat
    local-first search), KI translation of care texts + common names via your
    Home Assistant conversation agent, and a visual editor.
 2. **OpenPlantbook Plant Card** – static plant card; click opens a modal with
-   care tips (± translation).
+   care tips (± translation). Optional `show_care` renders care hints right
+   under the image.
+   v6.3 highlights: content follows the language switch without pressing
+   translate (cached translations apply instantly, original API data stays
+   the hard fallback), the random mode rolls valid 3-character API aliases,
+   service errors are visible with a retry button, and a 🌐-Auto dropdown
+   without the resolved-language suffix.
 
 Requires the integration
 [Olen/home-assistant-openplantbook](https://github.com/Olen/home-assistant-openplantbook).

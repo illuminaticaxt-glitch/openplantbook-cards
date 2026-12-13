@@ -1,0 +1,468 @@
+{
+  "generated": "2026-12-13",
+  "source": "GBIF Species API (api.gbif.org/v1/species/search?rank=GENUS&higherTaxonKey=6), gestreute Offsets 0-9000 a 200, Sample 9139 von 72827 Plantae-Gattungen",
+  "method": "Trigramm-Fortsetzungen (2 Folgezeichen nach dem Erstbuchstaben) echter botanischer Gattungsnamen als Datenquelle fuer gueltige 3-Zeichen-Roll-Aliasse im OpenPlantbook-Random-Modus (OpenPlantbook-API-Mindestlänge: 3 Zeichen, verifiziert ueber das oeffentliche OpenAPI-Schema /api/schema/)",
+  "purpose": "Wird als Konstante OPB_ALIAS_PAIRS/OPB_ALIAS_GLOBAL in openplantbook-wiki-card.js injiziert (Single-File-Architektur bleibt; data/letter-frequencies.json bleibt unveraendert)",
+  "total_genera_in_source": 72827,
+  "sample_size": 9139,
+  "unique_genera": 9140,
+  "missing_letters": [],
+  "pairs_per_letter": {
+    "A": {
+      "pairs": [
+        "nt",
+        "cr",
+        "na",
+        "nd",
+        "st"
+      ],
+      "counts": [
+        35,
+        35,
+        28,
+        24,
+        22
+      ],
+      "n": 774
+    },
+    "B": {
+      "pairs": [
+        "ra",
+        "ry",
+        "ar",
+        "or",
+        "ot"
+      ],
+      "counts": [
+        45,
+        30,
+        29,
+        14,
+        14
+      ],
+      "n": 411
+    },
+    "C": {
+      "pairs": [
+        "al",
+        "ha",
+        "hl",
+        "or",
+        "ar"
+      ],
+      "counts": [
+        98,
+        75,
+        60,
+        48,
+        43
+      ],
+      "n": 1117
+    },
+    "D": {
+      "pairs": [
+        "ic",
+        "ip",
+        "is",
+        "en",
+        "ia"
+      ],
+      "counts": [
+        59,
+        47,
+        35,
+        28,
+        22
+      ],
+      "n": 502
+    },
+    "E": {
+      "pairs": [
+        "pi",
+        "ry",
+        "ri",
+        "ch",
+        "nd"
+      ],
+      "counts": [
+        36,
+        28,
+        27,
+        23,
+        21
+      ],
+      "n": 414
+    },
+    "F": {
+      "pairs": [
+        "la",
+        "er",
+        "or",
+        "is",
+        "al"
+      ],
+      "counts": [
+        9,
+        9,
+        9,
+        7,
+        7
+      ],
+      "n": 146
+    },
+    "G": {
+      "pairs": [
+        "lo",
+        "on",
+        "ym",
+        "ra",
+        "al"
+      ],
+      "counts": [
+        40,
+        31,
+        29,
+        24,
+        20
+      ],
+      "n": 373
+    },
+    "H": {
+      "pairs": [
+        "et",
+        "el",
+        "al",
+        "yd",
+        "yp"
+      ],
+      "counts": [
+        39,
+        37,
+        33,
+        32,
+        31
+      ],
+      "n": 515
+    },
+    "I": {
+      "pairs": [
+        "so",
+        "ri",
+        "sc",
+        "ch",
+        "sa"
+      ],
+      "counts": [
+        17,
+        7,
+        6,
+        5,
+        5
+      ],
+      "n": 106
+    },
+    "J": {
+      "pairs": [
+        "un",
+        "on",
+        "an",
+        "ur",
+        "oh"
+      ],
+      "counts": [
+        8,
+        5,
+        5,
+        4,
+        3
+      ],
+      "n": 65
+    },
+    "K": {
+      "pairs": [
+        "in",
+        "al",
+        "er",
+        "ol",
+        "le"
+      ],
+      "counts": [
+        8,
+        7,
+        7,
+        6,
+        5
+      ],
+      "n": 121
+    },
+    "L": {
+      "pairs": [
+        "ep",
+        "eu",
+        "op",
+        "ei",
+        "in"
+      ],
+      "counts": [
+        85,
+        25,
+        16,
+        14,
+        14
+      ],
+      "n": 457
+    },
+    "M": {
+      "pairs": [
+        "ic",
+        "on",
+        "ac",
+        "ar",
+        "es"
+      ],
+      "counts": [
+        55,
+        42,
+        40,
+        35,
+        26
+      ],
+      "n": 544
+    },
+    "N": {
+      "pairs": [
+        "eo",
+        "ot",
+        "em",
+        "an",
+        "eu"
+      ],
+      "counts": [
+        87,
+        23,
+        22,
+        13,
+        10
+      ],
+      "n": 279
+    },
+    "O": {
+      "pairs": [
+        "rt",
+        "rc",
+        "ph",
+        "xy",
+        "do"
+      ],
+      "counts": [
+        23,
+        16,
+        14,
+        11,
+        11
+      ],
+      "n": 249
+    },
+    "P": {
+      "pairs": [
+        "se",
+        "la",
+        "hy",
+        "ol",
+        "le"
+      ],
+      "counts": [
+        134,
+        67,
+        64,
+        59,
+        53
+      ],
+      "n": 1036
+    },
+    "Q": {
+      "pairs": [
+        "ue",
+        "ua",
+        "ui",
+        "in"
+      ],
+      "counts": [
+        5,
+        2,
+        1,
+        1
+      ],
+      "n": 9
+    },
+    "R": {
+      "pairs": [
+        "ho",
+        "hi",
+        "ha",
+        "hy",
+        "ei"
+      ],
+      "counts": [
+        52,
+        29,
+        27,
+        21,
+        11
+      ],
+      "n": 321
+    },
+    "S": {
+      "pairs": [
+        "ch",
+        "te",
+        "ar",
+        "ph",
+        "tr"
+      ],
+      "counts": [
+        100,
+        76,
+        37,
+        34,
+        33
+      ],
+      "n": 841
+    },
+    "T": {
+      "pairs": [
+        "ri",
+        "et",
+        "ra",
+        "ha",
+        "he"
+      ],
+      "counts": [
+        128,
+        41,
+        30,
+        20,
+        16
+      ],
+      "n": 501
+    },
+    "U": {
+      "pairs": [
+        "ro",
+        "le",
+        "ng",
+        "nc",
+        "ni"
+      ],
+      "counts": [
+        7,
+        5,
+        4,
+        4,
+        3
+      ],
+      "n": 44
+    },
+    "V": {
+      "pairs": [
+        "er",
+        "an",
+        "al",
+        "it",
+        "ol"
+      ],
+      "counts": [
+        12,
+        12,
+        10,
+        7,
+        5
+      ],
+      "n": 104
+    },
+    "W": {
+      "pairs": [
+        "ar",
+        "il",
+        "al",
+        "et",
+        "ol"
+      ],
+      "counts": [
+        12,
+        10,
+        6,
+        5,
+        5
+      ],
+      "n": 93
+    },
+    "X": {
+      "pairs": [
+        "er",
+        "en",
+        "an",
+        "yl",
+        "ip"
+      ],
+      "counts": [
+        6,
+        6,
+        6,
+        5,
+        3
+      ],
+      "n": 34
+    },
+    "Y": {
+      "pairs": [
+        "am",
+        "ps",
+        "ar",
+        "an",
+        "ol"
+      ],
+      "counts": [
+        4,
+        3,
+        1,
+        1,
+        1
+      ],
+      "n": 18
+    },
+    "Z": {
+      "pairs": [
+        "yg",
+        "el",
+        "os",
+        "an",
+        "oo"
+      ],
+      "counts": [
+        13,
+        4,
+        4,
+        4,
+        4
+      ],
+      "n": 65
+    }
+  },
+  "global_top_pairs": {
+    "ar": 264,
+    "al": 240,
+    "ri": 216,
+    "ol": 189,
+    "er": 178,
+    "ra": 174,
+    "or": 174,
+    "et": 150,
+    "ic": 150,
+    "an": 150
+  },
+  "js_constants": [
+    "OPB_ALIAS_PAIRS",
+    "OPB_ALIAS_GLOBAL"
+  ]
+}

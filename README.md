@@ -50,11 +50,16 @@ in the frontend · works fully offline with cached data.
   language without reload (renamed entries stay sacred).
   **Language priority (v6.2.1): explicit dropdown choice > `language`
   (config/YAML) > `auto` = SYSTEM language (browser/OS via
-  `navigator.language` → HA UI language → en).** "🌐 Auto (RU)" shows the
-  resolved language; choosing "🌐 Auto" deletes the stored runtime choice so
-  the config value — then the system language — takes effect again. (The old
-  "⚙ Follow config" option was removed in v6.2.1: Auto does exactly that.)
+  `navigator.language` → HA UI language → en).** Since v6.3 the option is
+  simply labelled "🌐 Auto" (no resolved-language suffix; the tooltip still
+  explains the priority); choosing "🌐 Auto" deletes the stored runtime
+  choice so the config value — then the system language — takes effect again.
   The editor warns when a runtime choice is stored in the browser.
+  **Content follows the language switch without pressing Translate (v6.3):**
+  a fresh cache hit for `pid|language` is applied at render time (detail
+  view, modal, `show_care`). Missing translations fall back to the ORIGINAL
+  API data as a hard, permanent fallback — marked by a subtle
+  "(not yet translated – original data)" note.
 - 📋 **Copy button (v6.2)**: copies the plant as ONE plaintext block (UTF-8,
   pasteable into any text editor/note chat): display name (botanical), common
   names, care texts with language note (translated when available, otherwise
@@ -84,6 +89,15 @@ in the frontend · works fully offline with cached data.
   the previous behavior: no roll, no state writes.
   **Note:** `auto_translate` consumes LLM tokens, and every new species =
   one new API call (the integration caches 24 h) — mind the rate limit.
+  Since v6.3 every roll uses a **valid 3-character alias** (letter + weighted
+  continuation pair from GBIF genus data) — the API minimum is 3 characters.
+- 🩺 **Care hints on the card (v6.3, opt-in):** `show_care` renders the care
+  texts right under the image — translated from cache when available for the
+  current UI language, otherwise the original API data (hard fallback).
+- ⚠️ **Visible errors + retry (v6.3):** any service failure (search/get) or
+  a plant entity that never arrives (e.g. invalid species → 404 → the
+  integration returns `{}` without error) now shows an error message with a
+  retry button instead of an endless "loading/picking…" state.
 
 ---
 
@@ -130,8 +144,8 @@ in the frontend · works fully offline with cached data.
 
 ### Verify the loaded version
 Browser console: `window.__openplantbookVersion` must show the current version
-(e.g. `"6.2.1"`), and the console must print
-`OpenPlantbook-Wiki-Cards v6.2.1 geladen`.
+(e.g. `"6.3.0"`), and the console must print
+`OpenPlantbook-Wiki-Cards v6.3.0 geladen`.
 
 ---
 
@@ -191,6 +205,7 @@ show_translate: true
 show_lang_selector: true
 show_image_refresh: true
 show_copy_button: true
+show_care: false          # v6.3: care hints under the image (opt-in)
 ```
 
 | Option | Default | Description |
@@ -207,6 +222,7 @@ show_copy_button: true
 | `show_lang_selector` | `true` | Language dropdown on the card |
 | `show_image_refresh` | `true` | ⟳ "refresh plant data" button on the card |
 | `show_copy_button` | `true` | 📋 copy button visible in the modal |
+| `show_care` | `false` | 🌱 v6.3 (opt-in): render care hints under the image — care texts in the current UI language (translated from cache when available, otherwise the original API data). i18n in all 7 languages + editor toggle |
 
 > **API note:** the integration caches results for 24 h, but every NEW species
 > triggered by a roll = one new API call — mind the OpenPlantbook rate limit
@@ -243,6 +259,8 @@ updates; cache key unchanged since v2 schema).
 | Translation fails | Check the agent: must be a `conversation.*` entity. The console logs the concrete failure cause (stage 1 JSON vs stage 2 line format) |
 | Care area says "Translation incomplete (missing: …)" | The model only delivered part of the fields. Click 🤖 Translate again: ONLY the missing fields are requested (existing ones are kept, no full re-translation). Old broken entries from ≤ v6.1 are recognized and repaired by the migration on load |
 | Search finds nothing | Verify the integration (entity `openplantbook.search_result` exists, integration configured) |
+| Card says "Could not load plant data" (v6.3 error + retry) | The species/pid is invalid — the API 404s and the integration returns `{}` without error. Use the pid EXACTLY as in the search results (e.g. `fuchsia triphylla`, not just `monstera`), then press ⟳/Retry. The 15 s watchdog turns a silent hang into this visible error |
+| Search hint "needs at least 3 characters" (v6.3) | The API rejects aliases shorter than 3 characters (HTTP 400). The card no longer sends them — local library results are shown instead |
 
 ---
 
@@ -257,7 +275,7 @@ tests/test-v6-standalone.html
 
 Open it in any browser — it embeds the card code, stubs the Home Assistant
 API (`hass`, `callWS`, `callService`) and seeds the cache, then runs the full
-test suite into `<pre id="results">`. v6.2.1: **152/152 OK** — editor
+test suite into `<pre id="results">`. v6.3.0: **200/200 OK** — editor
 round-trip, focus stability, display-name language switching, common-names
 search, force translation, cache clearing, `initial_query` removal, plus
 v6.2: copy block + `execCommand` fallback, letter-weighting function, index
@@ -266,7 +284,11 @@ cap, roll history, partial migration, partial-flow acceptance test (RU names
 fixed/zero-hit fallback, namespaced state), v6.2.1: language priority
 (dropdown choice > config/YAML > `auto` = system language via
 `navigator.language`), anti-flicker select sync, plant-card editor
-round-trip and the render-guard round-trip.
+round-trip, the render-guard round-trip and the v6.2.1 zoom/style
+regression checks — plus v6.3: language switch without translate button,
+search minimum-length guard, visible service errors with retry, translate
+busy-flag reset, random-alias validity (GBIF-derived continuations),
+show_care rendering + editor toggle and the plant-card watchdog/retry.
 
 ---
 

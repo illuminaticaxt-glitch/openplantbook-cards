@@ -1,6 +1,66 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0
+
+## ✨ v6.3.0 (Sprach-Semantik final, Fehler-Toleranz, show_care, Translate-Fixes)
+
+### 🌐 Sprach-Semantik final
+- **„🌐 Auto“ ohne Suffix:** Die Auto-Option heißt nur noch „🌐 Auto“ – das
+  aufgelöste Suffix „(DE)“ entfällt (Karte UND Editor). Auto bleibt =
+  Systemsprache: `navigator.language(s)` → `hass.language` → `en`.
+- **Inhalt folgt dem Sprachwechsel OHNE Buttondruck:** Liegt für `pid|Sprache`
+  ein frischer Cache-Treffer, wird er zur Render-Zeit SOFORT angewendet
+  (Detailansicht, Modal, show_care). Fehlt die Übersetzung, bleiben die
+  Originaldaten der API als harter, permanenter Fallback sichtbar
+  („Grunddaten für eine erneute Übersetzung sind trotzdem da“) – dezent
+  ergänzt um den Hinweis „(noch nicht übersetzt – Originaldaten)“.
+- **Suchliste lokalisiert:** Anzeigename der Suchergebnisse wird zur
+  Render-Zeit über `opbLibDisplayName` aufgelöst (names-Cache/Bibliothek der
+  UI-Sprache); API-Name (EN) bleibt Fallback.
+
+### 🛡 Fehler-Toleranz in der Karte (Integration bleibt unangetastet)
+- **Mindestlänge 3 für Suchaliasse:** Die API lehnt Aliasse < 3 Zeichen mit
+  400 ab – Suchanfragen unter 3 Zeichen werden nie mehr gesendet (lokale
+  Treffer + Hinweis statt API-Fehlerwelle); Debounce (400 ms) bleibt.
+- **Random-Modus mit gültigen Aliassen:** Der Wurf baut aus dem gezogenen
+  Buchstaben einen gültigen 3-Zeichen-Alias (Buchstabe + gewichtetes
+  Folgezeichen-Paar aus echten GBIF-Gattungsdaten –
+  `data/alias-continuations.json`, inline als `OPB_ALIAS_PAIRS`; Fallback:
+  globale Top-Paare). Roll-Diagnostik pro Versuch via `console.debug`.
+- **Service-Fehler sichtbar + Retry:** Jeder `callService`-Fehler (such/get –
+  z. B. Rate-Limit, Auth, Integrationsfehler) wird abgefangen und in der
+  Karte sichtbar (Fehler-Text + Retry-Knopf) statt als Endlos-Zustand.
+  Zusätzlich Watchdog (15 s): kommt die Pflanzen-Entität nicht (z. B. 404 bei
+  ungültigem pid – die Integration liefert dann `{}` OHNE Fehler), erscheint
+  ein Fehler mit Hinweis („Name exakt wie in den Suchergebnissen“,
+  z. B. „fuchsia triphylla“ statt „monstera“).
+
+### 🔧 Übersetzen/Fixes (Design+Logik+Position des Übersetzen-Buttons bleiben)
+- **„Haken“ bei Übersetzen/⟳ behoben:** Das busy-Flag (`_trBusy` /
+  `opbModal.translating`) wird bedingungslos im `finally` zurückgesetzt –
+  nach Fehler/Abort ist ein Re-Klick immer möglich; Diagnose via
+  `console.debug`. Betrifft Wiki-Detail UND Plant-Card-Modal (geteilter Pfad).
+- **⟳-Kreis vergrößert:** Pfeil im blauen „Neu übersetzen“-Kreis deutlich
+  größer (30-px-Kreis, 1.15em-Pfeil) – beide Karten.
+
+### 🌱 Plant-Card
+- **NEU `show_care` (Opt-in, Default `false`):** Pflegehinweise unter dem
+  Bild – Sprach-Semantik wie oben (frische Cache-Übersetzung sofort, sonst
+  Originaldaten), i18n in allen 7 Sprachen, Editor-Toggle.
+- **Fixed-Modus-Guard + Random-Fehlerpfade** wie unter „Fehler-Toleranz“;
+  Testpflanze/Stub: „fuchsia triphylla“ (der ungültige blinde `monstera`-Stub
+  → 404 entfällt).
+
+### 🧪 Tests & Style
+- Harness `tests/test-v6-standalone.html` auf v6.3.0 erweitert (Sprachwechsel
+  ohne Button, Mindestlänge-/Error-Pfade, Busy-Reset, Alias-Gültigkeit über
+  26 Buchstaben × 200 Ziehungen, show_care, Watchdog) – **200/200 OK**.
+- Zoom-/Style-Fix aus v6.2.1 als Regressionstests verankert (flex-wrap,
+  flex:none, max-width).
+
+### ℹ️ Kompatibilität
+- Cache-Schema unverändert (nur additive Keys), hacs.json unberührt,
+  Single-File-Architektur ohne neue Dependencies.
 
 ## 🐛 v6.2.1 (Sprach-Dropdown: Style, „Auto“ = Systemsprache, Flicker-Fix)
 

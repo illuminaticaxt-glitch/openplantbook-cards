@@ -1,5 +1,5 @@
 /*
- * OpenPlantbook Wiki & Plant Cards für Home Assistant  (v6.2.1)
+ * OpenPlantbook Wiki & Plant Cards für Home Assistant  (v6.3.0)
  * =========================================================
  * Zwei Karten in einer Datei (Single-File-JS, KEINE Abhängigkeiten, KEIN Build-Step):
  *  1) custom:openplantbook-wiki-card   → Mini-Wiki mit Suchleiste, Ergebnisliste,
@@ -11,6 +11,47 @@
  *
  * Voraussetzung: Integration Olen/home-assistant-openplantbook
  * (Services openplantbook.search / openplantbook.get)
+ *
+ * ── NEU in v6.3 ────────────────────────────────────────────────────────
+ * • SPRACH-SEMANTIK FINAL:
+ *   – Auto-Option heißt nur noch „🌐 Auto“ (Suffix „(DE)“ entfällt – Karte
+ *     UND Editor). Auto bleibt = Systemsprache (navigator → hass → en).
+ *   – Inhalt folgt der Sprache OHNE Buttondruck: ein frischer Cache-Treffer
+ *     für pid|lang wird zur Render-Zeit SOFORT angewendet (Detailansicht,
+ *     Modal). Fehlt die Übersetzung: die Originaldaten der API bleiben als
+ *     harter, permanenter Fallback sichtbar (dezenter Hinweis „(noch nicht
+ *     übersetzt – Originaldaten)“). Originaldaten werden NIE überschrieben –
+ *     die Sprache ist nur ein Layer darüber.
+ *   – Suchliste: Anzeigename wird zur Render-Zeit über opbLibDisplayName
+ *     aufgelöst (wie Bibliothek/Favoriten); API-Name (EN) nur als Fallback.
+ * • FEHLER-TOLERANZ (die Integration bleibt unangetastet – sie wird bei
+ *   Updates überschrieben; die Karte macht ihre Fehler harmlos):
+ *   – Alias-Mindestlänge 3 (API-Härtegrenze: 1–2 Zeichen → 400): die Suche
+ *     sendet NIE kürzere Aliasse (lokale Treffer + Hinweis statt API-Call);
+ *     der Random-Modus baut aus dem Buchstaben einen gültigen Alias
+ *     (Buchstabe + gewichtetes Folgezeichen-Paar aus GBIF-Daten,
+ *     data/alias-continuations.json → OPB_ALIAS_PAIRS).
+ *   – Wiki-Suche: 400-ms-Debounce bleibt + Mindestlänge-Guard.
+ *   – Jeder Service-Fehler (such/get) wird SICHTBAR (Fehler-Text + Retry-
+ *     Knopf) statt Endlos-Zustand („Suche läuft…“/„wählt…“/„Lade Daten…“):
+ *     callService wird abgefangen; zusätzlich Watchdog (15 s) für den Fall,
+ *     dass die Integration bei ungültigem pid {} zurückgibt (404 → kein
+ *     Fehler, aber auch keine Entität – z. B. „monstera“ allein).
+ * • ÜBERSETZEN-BUTTONS (Design/Logik/Position UNANGETASTET, nur Bugfixes):
+ *   – busy-Flag (_trBusy / opbModal.translating) wird IMMER zurückgesetzt
+ *     (try/finally) – kein „Haken“ mehr nach Fehler/Abort; Re-Klick nach
+ *     Fehler möglich; Diagnose per console.debug.
+ *   – ⟳-„Neu übersetzen“-Kreis: Pfeil vergrößert (30-px-Kreis).
+ * • PLANT-CARD:
+ *   – Random-Modus mit gültigen Aliassen (s. o.) + Roll-Diagnostik
+ *     (console.debug pro Versuch) + sichtbarer Fehler/Retry statt Stillstand.
+ *   – Fixed-Modus-Guard: ungültiger species → Watchdog-Fehler + Hinweis +
+ *     Retry (gültiges Beispiel: „fuchsia triphylla“).
+ *   – NEU (Opt-in): show_care (Default false) – Pflegehinweise unter dem
+ *     Bild; respektiert die Sprach-Semantik (frischer Cache sofort, sonst
+ *     Originaldaten). Editor-Toggle in allen 7 Sprachen dokumentiert.
+ * • TESTS: Harness auf v6.3.0 (Sprachwechsel ohne Button, Alias-Gültigkeit,
+ *   Guard-/Error-Pfade, show_care-Render, Zoom-Style-Regression).
  *
  * ── NEU in v6 ──────────────────────────────────────────────────────────
  * • VISUELLER EDITOR – CRASH-FIX (zwei Ursachen, beide bekannt):
@@ -236,10 +277,13 @@
  * ── WICHTIG (Sprache der API-Daten) ────────────────────────────────────
  * Die Services der Integration können NICHT pro Anfrage eine Sprache
  * mitbekommen; die Integration sendet die Sprache der HA-Instanz selbst
- * (Optionspunkt "Send Home Assistant language", Standard an, ab v1.4.0).
- * Pflanzennamen in der SUCHLISTE liefert die Plantbook-API immer auf
- * Englisch; erst die Detailansicht kann lokalisierte Namen zeigen – die
- * Lokalisierung kommt in v4 durch die Bibliothek (editierbarer Anzeigename)
+ * (Optionspunkt "Send Home Assistant language", Standard an, ab v1.4.0) –
+ * die API-Daten können daher schon in der HA-Sprache vorliegen (EN ist der
+ * letzte Fallback, nicht die einzige Quelle). Pflanzennamen in der
+ * SUCHLISTE liefert die Plantbook-API standardmäßig auf Englisch; seit v6.3
+ * wird der Anzeigename dort zur Render-Zeit über opbLibDisplayName aufgelöst
+ * (names-Cache/Bibliothek), wenn für die aktuelle Sprache etwas gecacht ist.
+ * Die Lokalisierung kommt durch die Bibliothek (editierbarer Anzeigename)
  * und die per LLM erzeugten common_names. Die Sprachwahl hier steuert
  * Oberfläche UND Ziel­sprache der KI-Übersetzung.
  *
@@ -302,6 +346,9 @@
  *   image_height: 160                    (optional, px)
  *   language: auto                       (optional, s. o.)
  *   agent / translate_auto               (optional, wie bei wiki-card; wirkt aufs Modal)
+ *   show_care: false                   (NEU in v6.3, Opt-in: Pflegehinweise
+ *                                        unter dem Bild anzeigen – Cache-
+ *                                        Übersetzung sofort, sonst Original)
  *   Ein Klick auf die Karte legt einen Bibliotheks-Eintrag an (gleicher Pfad wie
  *   im Wiki) und öffnet das Modal.
  *
@@ -348,6 +395,8 @@
  *   show_lang_selector: true             # Sprach-Dropdown auf der Karte
  *   show_image_refresh: true             # ⟳-Knopf „Pflanzendaten aktualisieren"
  *   show_copy_button: true               # 📋 Kopieren-Button im Info-Fenster
+ *   show_care: false                     # NEU in v6.3: Pflegehinweise unter
+ *                                        dem Bild (Opt-in, Default aus)
  *
  * Hinweis: Diese Datei ersetzt openplantbook-wiki-card-v3.js, -v4.js UND -v5.js
  * (GLEICHE Kartennamen!). Alte Resource in den Dashboard-Einstellungen
@@ -376,13 +425,15 @@
  * Übersetzungen werden erkannt und mit partial/missing markiert (s. o.).
  */
 
-const OPB_VERSION = "6.2.1"; // Diagnose-Marker (window.__openplantbookVersion)
+const OPB_VERSION = "6.3.0"; // Diagnose-Marker (window.__openplantbookVersion)
 const OPB_DOMAIN = "openplantbook";
 const OPB_SEARCH = "openplantbook.search_result";
 const OPB_CACHE_KEY = "opb_wiki_cache_v2";
 const OPB_LANG_KEY = "opb_wiki_lang";          // persistierte Laufzeit-Sprachwahl
 const OPB_LANGS = ["auto", "ru", "de", "zh", "en", "fr", "es", "pt"];
 const OPB_HISTORY_LIMIT = 200;                  // visuelle Obergrenze bei history_max 0/-1
+const OPB_ALIAS_MIN_LEN = 3;                    // v6.3: API lehnt Aliasse < 3 Zeichen mit 400 ab
+const OPB_FETCH_TIMEOUT_MS = 15000;             // v6.3: Watchdog für ausbleibende Plant-Entität
 
 // Nur diese Freitext-Felder werden übersetzt (Pflegehinweise).
 // Weitere Care-Felder hier ergänzen, wenn die Integration welche liefert.
@@ -424,10 +475,29 @@ function opbSig(obj) {
   } catch (e) { return ""; }
 }
 
-function opbFetch(hass, species) {
+/* v6.3 (B3): get-Service-Aufruf mit Fehler-Abfang. Die Integration wirft bei
+   Rate-Limit/Auth/Race (Z.543 KeyError) – eine unbehandelte Reject-Promise
+   ergibt den HA-Toast + Endlos-Zustand. `onError(err)` ist optional (Karten
+   mit eigener Fehler-UI). */
+function opbFetch(hass, species, onError) {
   const ent = opbEntityId(species);
   if (!hass.states[ent]) {
-    hass.callService(OPB_DOMAIN, "get", { species, include: "care" });
+    let p;
+    try {
+      p = hass.callService(OPB_DOMAIN, "get", { species, include: "care" });
+    } catch (e) {
+      console.info("[openplantbook] openplantbook.get nicht aufrufbar ("
+        + species + "):", e && e.message);
+      if (onError) onError(e);
+      return;
+    }
+    if (p && typeof p.catch === "function") {
+      p.catch((err) => {
+        console.info("[openplantbook] openplantbook.get fehlgeschlagen ("
+          + species + "):", err && (err.message || err));
+        if (onError) onError(err);
+      });
+    }
   }
 }
 
@@ -507,6 +577,14 @@ const OPB_I18N = {
     langWord: "Sprache",
     imgWord: "Bild",
     source: "Quelle",
+    // ── NEU in v6.3 ──
+    shortQuery: "Suche braucht mindestens 3 Zeichen (API-Grenze) – lokale Treffer werden angezeigt.",
+    searchFail: "Suche fehlgeschlagen",
+    retry: "Erneut versuchen",
+    loadFail: "Pflanzendaten konnten nicht geladen werden",
+    loadFailHint: "Der Name muss exakt wie in den Suchergebnissen sein (z. B. „fuchsia triphylla“).",
+    notTranslated: "(noch nicht übersetzt – Originaldaten)",
+    rollFail: "Zufallspflanze konnte nicht geladen werden",
   },
   ru: {
     placeholder: "Поиск растения… (напр. монстера)",
@@ -575,6 +653,14 @@ const OPB_I18N = {
     langWord: "Язык",
     imgWord: "Изображение",
     source: "Источник",
+    // ── НОВОЕ в v6.3 ──
+    shortQuery: "Поиск требует минимум 3 символа (ограничение API) – локальные совпадения показаны.",
+    searchFail: "Поиск не выполнен",
+    retry: "Повторить",
+    loadFail: "Не удалось загрузить данные растения",
+    loadFailHint: "Название должно точно совпадать с результатами поиска (например, «fuchsia triphylla»).",
+    notTranslated: "(ещё не переведено – оригинальные данные)",
+    rollFail: "Не удалось загрузить случайное растение",
   },
   zh: {
     placeholder: "搜索植物…（例如：龟背竹）",
@@ -643,6 +729,14 @@ const OPB_I18N = {
     langWord: "语言",
     imgWord: "图片",
     source: "来源",
+    // ── v6.3 新增 ──
+    shortQuery: "搜索至少需要 3 个字符（API 限制）——已显示本地匹配结果。",
+    searchFail: "搜索失败",
+    retry: "重试",
+    loadFail: "无法加载植物数据",
+    loadFailHint: "名称必须与搜索结果完全一致（例如 fuchsia triphylla）。",
+    notTranslated: "（尚未翻译 – 显示原始数据）",
+    rollFail: "无法加载随机植物",
   },
   en: {
     placeholder: "Search plant… (e.g. Monstera)",
@@ -711,6 +805,14 @@ const OPB_I18N = {
     langWord: "Language",
     imgWord: "Image",
     source: "Source",
+    // ── NEW in v6.3 ──
+    shortQuery: "Search needs at least 3 characters (API limit) – showing local matches.",
+    searchFail: "Search failed",
+    retry: "Try again",
+    loadFail: "Could not load plant data",
+    loadFailHint: "The name must match the search results exactly (e.g. 'fuchsia triphylla').",
+    notTranslated: "(not yet translated – original data)",
+    rollFail: "Could not load the random plant",
   },
   fr: {
     placeholder: "Rechercher une plante… (ex. Monstera)",
@@ -780,6 +882,14 @@ const OPB_I18N = {
     langWord: "Langue",
     imgWord: "Image",
     source: "Source",
+    // ── NOUVEAU en v6.3 ──
+    shortQuery: "La recherche nécessite au moins 3 caractères (limite de l'API) – correspondances locales affichées.",
+    searchFail: "Échec de la recherche",
+    retry: "Réessayer",
+    loadFail: "Impossible de charger les données de la plante",
+    loadFailHint: "Le nom doit correspondre exactement aux résultats de recherche (p. ex. « fuchsia triphylla »).",
+    notTranslated: "(non encore traduit – données d'origine)",
+    rollFail: "Impossible de charger la plante aléatoire",
   },
   es: {
     placeholder: "Buscar planta… (p. ej. Monstera)",
@@ -848,6 +958,14 @@ const OPB_I18N = {
     langWord: "Idioma",
     imgWord: "Imagen",
     source: "Fuente",
+    // ── NUEVO en v6.3 ──
+    shortQuery: "La búsqueda necesita al menos 3 caracteres (límite de la API) – se muestran coincidencias locales.",
+    searchFail: "Búsqueda fallida",
+    retry: "Reintentar",
+    loadFail: "No se pudieron cargar los datos de la planta",
+    loadFailHint: "El nombre debe coincidir exactamente con los resultados de búsqueda (p. ej. «fuchsia triphylla»).",
+    notTranslated: "(aún sin traducir – datos originales)",
+    rollFail: "No se pudo cargar la planta aleatoria",
   },
   pt: {
     placeholder: "Pesquisar planta… (ex.: Monstera)",
@@ -916,6 +1034,14 @@ const OPB_I18N = {
     langWord: "Idioma",
     imgWord: "Imagem",
     source: "Fonte",
+    // ── NOVO no v6.3 ──
+    shortQuery: "A pesquisa exige pelo menos 3 caracteres (limite da API) – correspondências locais exibidas.",
+    searchFail: "Pesquisa falhou",
+    retry: "Tentar novamente",
+    loadFail: "Não foi possível carregar os dados da planta",
+    loadFailHint: "O nome deve corresponder exatamente aos resultados da pesquisa (ex.: 'fuchsia triphylla').",
+    notTranslated: "(ainda não traduzido – dados originais)",
+    rollFail: "Não foi possível carregar a planta aleatória",
   },
 };
 /* Sprach-Auflösung. v6.2.1: "auto" = SYSTEM-Sprache – zuerst die
@@ -956,7 +1082,7 @@ function opbGetT(hass, langCfg) {
      2) `language` aus der Config (YAML/Editor), wenn nicht "auto"
      3) "auto" = SYSTEM-Sprache: Browser/OS (navigator.language) →
         HA-Oberflächensprache (hass.language) → en als Notnagel
-   Die Option „🌐 Auto (XX)“ zeigt die Auflösung und LÖSCHT bei Auswahl die
+   Die Option „🌐 Auto“ (v6.3: ohne Suffix „(XX)“) LÖSCHT bei Auswahl die
    gespeicherte Wahl (opbClearSavedLang) – dadurch wirken (2)/(3) wieder.
    (Die frühere Option „⚙ Config folgen“ entfällt in v6.2.1 – genau das
    leistet „Auto“.) */
@@ -984,24 +1110,24 @@ function opbSavedLangValid() {
   const l = String(opbSavedLang() || "").toLowerCase();
   return (l && l !== "auto" && OPB_LANGS.indexOf(l) >= 0) ? l : null;
 }
-/* v6.2: Label mit aufgelöster Sprache ("🌐 Auto (DE)") – hass ist optional,
-   damit auch der Editor ohne hass-Property sauber rendert */
+/* v6.3: Label der Sprach-Optionen. „Auto“ heißt NUR noch „🌐 Auto“ – das
+   Suffix „(DE)“ entfällt (User-Wunsch: „kann einfach weg. Auto reicht.“).
+   Die aufgelöste Sprache bleibt über Titel/Tooltip (langPriority) und die
+   Doku nachvollziehbar. `hass` bleibt als Parameter erhalten (Aufrufer
+   changes-frei; Editor rendert ohne hass-Property). */
 function opbLangLabel(l, hass) {
-  if (l === "auto") {
-    const r = hass ? opbResolveLang(hass, "auto") : null;
-    return "🌐 Auto" + (r ? " (" + r.toUpperCase() + ")" : "");
-  }
+  if (l === "auto") return "🌐 Auto";
   if (l === "zh") return "中文";
   return l.toUpperCase();
 }
 
 /* v6.2.1: Options-Markup für ALLE Sprach-Dropdowns (Wiki-Karte UND plant-card
-   – keine Doppel-Logik). Erste Option „🌐 Auto (XX)“ = Systemsprache folgen
+   – keine Doppel-Logik). Erste Option „🌐 Auto“ = Systemsprache folgen
    (via `language` aus der Config/YAML, wenn gesetzt); sie ist markiert,
-   solange KEINE explizite Wahl gespeichert ist. Die frühere Option
-   „⚙ Config folgen (XX)“ wurde ENTFERNT – ihre Funktion (gespeicherte Wahl
-   löschen) erledigt jetzt die Auto-Option. XX = aufgelöste Sprache (macht
-   die Priorität sichtbar). */
+   solange KEINE explizite Wahl gespeichert ist. Die früheren Optionen
+   „⚙ Config folgen (XX)“ und das Suffix „(XX)“ am Auto-Label wurden
+   ENTFERNT (v6.3) – das Löschen der gespeicherten Wahl erledigt die
+   Auto-Option weiterhin. */
 function opbLangSelectHtml(hass, cfg) {
   const saved = opbSavedLangValid();
   let html = "";
@@ -1852,12 +1978,18 @@ const OPB_CSS = `
     background: transparent; color: inherit; font-size: .8em; padding: 2px 8px;
     cursor: pointer; margin-left: 8px; }
   .opb-tr-btn:hover { border-color: var(--primary-color, #03a9f4); }
-  /* v6: "Neu übersetzen" – kleiner BLAUER Kreis mit Pfeil (⟳) */
-  .opb-tr-force { border-radius: 50%; width: 26px; height: 26px; padding: 0;
+  /* v6: "Neu übersetzen" – BLAUER Kreis mit Pfeil (⟳);
+     v6.3 (C3): Pfeil VERGRÖSSERT (30-px-Kreis + deutlich größerer Pfeil) */
+  .opb-tr-force { border-radius: 50%; width: 30px; height: 30px; padding: 0;
     color: var(--primary-color, #03a9f4); border-color: var(--primary-color, #03a9f4);
-    font-weight: bold; line-height: 1; vertical-align: middle; }
+    font-weight: bold; font-size: 1.15em; line-height: 1; vertical-align: middle; }
   .opb-tr-busy { font-size: .8em; opacity: .7; margin-left: 8px; font-style: italic; }
   .opb-tr-fail { font-size: .85em; color: #e67e22; margin: 4px 0; }
+  /* v6.3 (A3): dezenter Hinweis, wenn kein Translation-Layer aktiv ist –
+     die Originaldaten der API bleiben der harte, permanente Fallback */
+  .opb-tr-note { font-size: .8em; opacity: .65; font-style: italic; margin: 2px 0; }
+  /* v6.3 (B3): sichtbarer Such-Service-Fehler (+ Retry statt Endlos-Zustand) */
+  .opb-search-err { color: #e67e22; font-size: .9em; }
   /* v6.2: Hinweis bei TEIL-Übersetzung (fehlende Care-Felder) */
   .opb-tr-partial { font-size: .85em; color: #e67e22; margin: 4px 0; }
   /* v6.2: Kopieren-Button – grün, rechteckig, Kleinschrift (gleiche
@@ -2128,6 +2260,8 @@ function opbDetailHtml(hass, species, lang, opts, snapshot) {
     html += '<div class="opb-care"><b>' + opbEsc(t.commonNames) + ':</b> ' + opbEsc(names.join(", ")) + '</div>';
   }
   const trMap = opts.translations || null;
+  // v6.3: "hat überhaupt eine Übersetzung?" – leeres {} zählt als NEIN
+  const hasTr = !!(trMap && Object.keys(trMap).length);
   const careHtml = OPB_CARE_FIELDS
     .filter((k) => care[k])
     .map((k) => {
@@ -2158,6 +2292,12 @@ function opbDetailHtml(hass, species, lang, opts, snapshot) {
       html += ' <button class="opb-copy-btn">' + opbEsc(t.copy) + '</button>';
     }
     html += '</div>' + careHtml;
+    // v6.3 (A3): dezenter Hinweis, wenn für die aktuelle Sprache KEINE
+    // Übersetzung angewendet wird – die Originaldaten der API bleiben der
+    // harte, permanente Fallback ("Grunddaten für erneutes Übersetzen sind da")
+    if (careHtml && !hasTr) {
+      html += '<div class="opb-tr-note">' + opbEsc(t.notTranslated) + "</div>";
+    }
     // v6.2: TEIL-Übersetzung sichtbar machen (fehlende Care-Felder benennen)
     if (opts.partialMissing && opts.partialMissing.length) {
       const missLabels = opts.partialMissing.map((k) => t.careLabels[k] || k);
@@ -2195,6 +2335,17 @@ function opbRenderModal() {
   const partialMissing = (trEntry && trEntry.partial && Array.isArray(trEntry.missing))
     ? trEntry.missing : [];
   const cfg = opbModal.config || {};
+  // v6.3 (A3): frischer Cache-Treffer der Modal-Sprache OHNE Buttondruck
+  // anwenden (Sprachwechsel folgt sofort); leere/haltlose Treffer lassen den
+  // Partial-Hinweis arbeiten. EN-Original bleibt der harte Fallback.
+  if (!opbModal.translating
+      && (!opbModal.translations || !Object.keys(opbModal.translations).length)) {
+    const hit = (opbCacheLoad().translations || {})[trKey];
+    if (hit && opbCacheFresh(hit, 30) && hit.map && Object.keys(hit.map).length) {
+      opbModal.translations = hit.map;
+      opbModal.transFromCache = true; // ⟳ erscheint (Cache-Herkunft)
+    }
+  }
   content.innerHTML = opbDetailHtml(opbModal.hass, opbModal.species, opbModal.lang, {
     translations: opbModal.translations,
     translating: opbModal.translating,
@@ -2227,7 +2378,10 @@ function opbRenderModal() {
    ⟳-Force verwerfen nicht alles, sondern fordern NUR die fehlenden Care-
    Felder nach (Stufe 2 gezielt; vorhandene Übersetzungen bleiben erhalten). */
 function opbModalTranslate(force) {
-  if (!opbModal || opbModal.translating) return;
+  if (!opbModal || opbModal.translating) {
+    console.debug("[openplantbook] Modal-Übersetzung ignoriert (läuft bereits / kein Modal).");
+    return;
+  }
   const hass = opbModal.hass, pid = opbModal.species, lang = opbModal.lang;
   const key = pid + "|" + lang;
   const hit = (opbCacheLoad().translations || {})[key];
@@ -2243,7 +2397,12 @@ function opbModalTranslate(force) {
   }
   opbModal.translating = true;
   opbModal.error = false;
-  opbRenderModal();
+  console.debug("[openplantbook] Modal-Übersetzung start: " + pid + "|" + lang
+    + (force ? " (force)" : "") + (partial ? " (partial)" : ""));
+  // v6.3 (C2): Render-Fehler dürfen den busy-State nie hängen lassen
+  try { opbRenderModal(); } catch (e) {
+    console.debug("[openplantbook] Modal-Render-Fehler vor Übersetzung:", e);
+  }
   const agent = opbModal.config && opbModal.config.agent;
   const task = partial
     ? opbCompleteTranslation(hass, pid, lang, { agent: agent })
@@ -2262,9 +2421,12 @@ function opbModalTranslate(force) {
       if (opbModal && opbModal.species === pid) opbModal.error = true;
     })
     .finally(() => {
+      // v6.3 (C2): busy-Flag IMMER zurücksetzen – Re-Klick nach Fehler möglich
       if (!opbModal || opbModal.species !== pid) return;
       opbModal.translating = false;
-      opbRenderModal();
+      try { opbRenderModal(); } catch (e) {
+        console.debug("[openplantbook] Modal-Render-Fehler nach Übersetzung:", e);
+      }
     });
 }
 
@@ -2327,6 +2489,8 @@ class OpenPlantbookWikiCard extends HTMLElement {
     this._cacheClearArmed = false; // v6: zweistufige Bestätigung "🗑 Cache löschen"
     this._cacheClearTimer = null;
     this._langOptsSig = null;    // v6.2: Dropdown-Optionen nur bei echter Änderung neu bauen
+    this._searchErr = null;   // v6.3: Fehler der letzten Suche (sichtbar + Retry)
+    this._shortQuery = false; // v6.3: Query < OPB_ALIAS_MIN_LEN → kein API-Call
   }
 
   setConfig(config) {
@@ -2581,6 +2745,7 @@ class OpenPlantbookWikiCard extends HTMLElement {
       this._cached = null; this._cachedKey = null;
       this._transMap = {}; this._trErrKey = null;
       this._trFromCache = {}; this._trTried = {};
+      this._searchErr = null; this._shortQuery = false; // v6.3
       this._render();
     };
   }
@@ -2590,15 +2755,16 @@ class OpenPlantbookWikiCard extends HTMLElement {
     this._selected = null;
     this._cached = null;
     this._cachedKey = null;
+    this._searchErr = null; // v6.3: alter Fehler stirbt mit neuer Eingabe
     clearTimeout(this._timer);
     if (!this._query.trim()) {
       this._searching = false;
+      this._shortQuery = false;
       this._render();
       return;
     }
-    const sr = this._hass.states[OPB_SEARCH];
-    this._pendingHash = opbSearchHash(sr);
-    this._searching = true;
+    // v6.3 (B2): Debounce (~400 ms) bleibt; der Mindestlängen-Guard (3 Zeichen
+    // gegen API-400) sitzt bewusst in _doSearch – dorthin gehört die Suche.
     this._render();
     this._timer = setTimeout(() => this._doSearch(this._query), 400);
   }
@@ -2607,6 +2773,7 @@ class OpenPlantbookWikiCard extends HTMLElement {
     q = String(q || "").trim();
     if (!q) return;
     const key = q.toLowerCase();
+    this._searchErr = null; // v6.3: alter Fehler stirbt mit neuem Suchversuch
     // 1) Cache prüfen → API-Sparung
     if (!force) {
       const cache = opbCacheLoad();
@@ -2614,18 +2781,53 @@ class OpenPlantbookWikiCard extends HTMLElement {
       if (opbCacheFresh(entry, opbCacheDays(this._config))) {
         this._cached = entry;
         this._cachedKey = key;
+        this._shortQuery = false;
         this._searching = false;
         this._render();
         return;
       }
     }
+    // v6.3 (B1/B2): API-Grenze – Aliasse < 3 Zeichen lehnt die API mit 400 ab.
+    // Kurze Queries werden NIE gesendet; lokale Treffer + Hinweis bleiben.
+    if (q.length < OPB_ALIAS_MIN_LEN) {
+      this._shortQuery = true;
+      this._cached = null;
+      this._cachedKey = null;
+      this._searching = false;
+      this._render();
+      return;
+    }
+    this._shortQuery = false;
     // 2) Suche über die Integration (Antwort kommt als Sensor-State zurück)
     const sr = this._hass.states[OPB_SEARCH];
     this._pendingHash = opbSearchHash(sr);
     this._cached = null;
     this._cachedKey = key;
     this._searching = true;
-    this._hass.callService(OPB_DOMAIN, "search", { alias: q });
+    this._render();
+    // v6.3 (B3): Service-Fehler sichtbar + Retry – niemals Endlos-"Suche läuft…"
+    // (400/TypeError/Rate-Limit aus der Integration landen hier als Rejection).
+    const self = this;
+    let p;
+    try {
+      p = this._hass.callService(OPB_DOMAIN, "search", { alias: q });
+    } catch (e) {
+      console.warn("[openplantbook] Suche konnte nicht gestartet werden:", e);
+      self._searching = false;
+      self._searchErr = (e && e.message) || String(e);
+      self._render();
+      return;
+    }
+    if (p && p.catch) {
+      p.catch((err) => {
+        console.warn("[openplantbook] Suche fehlgeschlagen (Alias „" + q + "“):",
+          (err && (err.message || err)) || err);
+        if (self._cachedKey !== key) return; // bereits ein neuerer Suchlauf aktiv
+        self._searching = false;
+        self._searchErr = (err && err.message) || String(err);
+        self._render();
+      });
+    }
   }
 
   _collectResults(sr) {
@@ -2676,7 +2878,11 @@ class OpenPlantbookWikiCard extends HTMLElement {
     });
     Object.keys(results).forEach((pid) => {
       if (localPids.indexOf(pid) >= 0) return; // kein Duplikat per pid
-      const name = results[pid] || pid;
+      // v6.3 (C1): Anzeigename zur Render-Zeit über opbLibDisplayName auflösen
+      // (names-Cache/Bibliothek der UI-Sprache – wie in Bibliothek/Favoriten);
+      // API-Name (EN) bleibt der Fallback, solange nichts für die pid hinterlegt ist
+      const resolved = opbLibDisplayName(pid, langR);
+      const name = (resolved && resolved !== pid) ? resolved : (results[pid] || pid);
       html += '<div class="opb-item" data-pid="' + opbEsc(pid) + '" data-name="' + opbEsc(name) + '">'
         + '<span class="opb-item-name">🌿 ' + opbEsc(name) + '</span>'
         + opbFavBtn(pid, name, "", !!favs[pid]) + '</div>';
@@ -2947,7 +3153,11 @@ class OpenPlantbookWikiCard extends HTMLElement {
      und überschreibt translations+names für pid|lang. */
   async _translate(pid, lang, force) {
     const key = pid + "|" + lang;
-    if (this._trBusy === key) return;
+    if (this._trBusy === key) {
+      // v6.3 (C2): Doppelklick während eines Laufs ist harmlos – Diagnose bleibt
+      console.debug("[openplantbook] Übersetzung für " + key + " läuft bereits – Klick ignoriert.");
+      return;
+    }
     const cache = opbCacheLoad();
     const hit = (cache.translations || {})[key];
     const fresh = !!(hit && opbCacheFresh(hit, opbCacheDays(this._config)));
@@ -2962,7 +3172,13 @@ class OpenPlantbookWikiCard extends HTMLElement {
     }
     this._trBusy = key;
     this._trErrKey = null;
-    this._render();
+    console.debug("[openplantbook] Übersetzung start: " + key
+      + (force ? " (force)" : "") + (fresh && hit.partial ? " (partial)" : ""));
+    // v6.3 (C2): Render-Fehler dürfen das busy-Flag NIEMALS hängen lassen –
+    // der Reset passiert im finally; Re-Klick nach Fehler/Abort ist möglich.
+    try { this._render(); } catch (e) {
+      console.debug("[openplantbook] Render-Fehler vor Übersetzungsstart:", e);
+    }
     try {
       let r;
       if (fresh && hit.partial) {
@@ -2979,13 +3195,19 @@ class OpenPlantbookWikiCard extends HTMLElement {
         this._trFromCache[key] = false; // v6: frisches Ergebnis, kein Cache
       }
       this._transMap[key] = (r && r.map) || {};
+      console.debug("[openplantbook] Übersetzung fertig: " + key);
     } catch (e) {
       // Nie stillschweigend: Original bleibt sichtbar + Statusmeldung (i18n)
       console.warn("[openplantbook] Übersetzung fehlgeschlagen:", e);
       this._trErrKey = key;
+    } finally {
+      // v6.3 (C2): busy-Flag IMMER zurücksetzen (nur wenn es noch diesem Lauf
+      // gehört) – kein "Haken" mehr, Re-Klick nach Fehler ist immer möglich.
+      if (this._trBusy === key) this._trBusy = null;
+      try { this._render(); } catch (e) {
+        console.debug("[openplantbook] Render-Fehler nach Übersetzung:", e);
+      }
     }
-    this._trBusy = null;
-    this._render();
   }
 
   _render() {
@@ -3052,13 +3274,22 @@ class OpenPlantbookWikiCard extends HTMLElement {
       const trEntry = (opbCacheLoad().translations || {})[key];
       const partialMissing = (trEntry && trEntry.partial && Array.isArray(trEntry.missing))
         ? trEntry.missing : [];
+      // v6.3 (A3): frischer Cache-Treffer der UI-Sprache SOFORT anwenden – der
+      // Sprachwechsel braucht keinen Buttondruck; EN-Original bleibt der harte
+      // permanente Fallback. ⟳-Status (Cache-Herkunft) wird mitgezogen.
+      let shownMap = this._transMap[key] || null;
+      if (!shownMap && trEntry && opbCacheFresh(trEntry, opbCacheDays(this._config))
+          && trEntry.map && Object.keys(trEntry.map).length) {
+        shownMap = trEntry.map;
+        this._trFromCache[key] = true;
+      }
       resultsEl.style.display = "none";
       statusEl.style.display = "none";
       detailEl.style.display = "block";
       detailEl.innerHTML =
         '<button class="opb-back">' + opbEsc(t.back) + '</button>' +
         opbDetailHtml(this._hass, pid, eff, {
-          translations: this._transMap[key] || null,
+          translations: shownMap,
           translating: this._trBusy === key,
           error: this._trErrKey === key,
           force: !!this._trFromCache[key], // v6: ⟳ nur bei Cache-Herkunft
@@ -3127,8 +3358,17 @@ class OpenPlantbookWikiCard extends HTMLElement {
     const results = entry ? (entry.results || {}) : {};
 
     statusEl.innerHTML = "";
-    if (this._searching) {
+    if (this._searchErr) {
+      // v6.3 (B3): Service-Fehler sichtbar + Retry – kein Endlos-"Suche läuft…"
+      statusEl.innerHTML = '<span class="opb-search-err">⚠ ' + opbEsc(t.searchFail)
+        + "</span>" + '<button class="opb-refresh">⟳ ' + opbEsc(t.retry) + "</button>";
+      const rb = statusEl.querySelector(".opb-refresh");
+      if (rb) rb.onclick = () => this._doSearch(this._query, true);
+    } else if (this._searching) {
       statusEl.innerHTML = "<span>" + opbEsc(t.searching) + "</span>";
+    } else if (this._shortQuery) {
+      // v6.3 (B1): Query < 3 Zeichen → API lehnt ab (400); lokale Treffer stehen
+      statusEl.innerHTML = "<span>" + opbEsc(t.shortQuery) + "</span>";
     } else if (entry) {
       const count = typeof entry.count === "number" ? entry.count : Object.keys(results).length;
       statusEl.innerHTML =
@@ -3141,7 +3381,7 @@ class OpenPlantbookWikiCard extends HTMLElement {
     }
 
     if (!entry && !localPids.length) {
-      if (this._searching) {
+      if (this._searching || this._searchErr || this._shortQuery) {
         resultsEl.innerHTML = "";
       } else {
         resultsEl.innerHTML = '<div class="opb-loading">' +
@@ -3181,7 +3421,10 @@ opbDefine("openplantbook-wiki-card", OpenPlantbookWikiCard);
  * Gattungsnamen). Top: C/P/S/A, Schlusslichter: Q/Y/X/Z – so landet die
  * Zufallsbuchstaben-Wahl dort, wo die meisten Gattungen starten (mehr
  * Trefferchance). ALLE Random-Optionen sind OPT-IN: plant_mode default
- * "fixed" = exakt das bisherige Verhalten (kein Roll, keine State-Writes). */
+ * "fixed" = exakt das bisherige Verhalten (kein Roll, keine State-Writes).
+ * v6.3: Die API verlangt Aliasse >= 3 Zeichen – der Roll baut aus dem
+ * Buchstaben einen gültigen Alias (Buchstabe + 2 gewichtete Folgezeichen,
+ * s. data/alias-continuations.json / OPB_ALIAS_PAIRS unten). */
 
 /* Gewichte in % (Summe ≈ 99.99; Rundung fällt auf den letzten Buchstaben). */
 const OPB_LETTER_WEIGHTS = {
@@ -3192,6 +3435,68 @@ const OPB_LETTER_WEIGHTS = {
 };
 const OPB_LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K",
   "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"];
+
+/* v6.3: GÜLTIGE Random-Aliasse – die API lehnt Aliasse unter 3 Zeichen mit
+   400 ab (verifiziert über das öffentliche OpenAPI-Schema /api/schema/
+   "minimum 3 characters" + Live-Logs). Aufbau: gezogener Buchstabe + 2
+   gewichtete Folgezeichen aus echten GBIF-Gattungsnamen
+   (data/alias-continuations.json, Sample 9139 – gleiche Quelle wie
+   OPB_LETTER_WEIGHTS). Fallback: globale Top-Paare, zuletzt "ae" – das
+   Ergebnis ist IMMER >= OPB_ALIAS_MIN_LEN und nur [a-z]. `rng` injizierbar
+   (Tests). */
+const OPB_ALIAS_PAIRS = {
+  A: [["nt", 35], ["cr", 35], ["na", 28], ["nd", 24], ["st", 22]],
+  B: [["ra", 45], ["ry", 30], ["ar", 29], ["or", 14], ["ot", 14]],
+  C: [["al", 98], ["ha", 75], ["hl", 60], ["or", 48], ["ar", 43]],
+  D: [["ic", 59], ["ip", 47], ["is", 35], ["en", 28], ["ia", 22]],
+  E: [["pi", 36], ["ry", 28], ["ri", 27], ["ch", 23], ["nd", 21]],
+  F: [["la", 9], ["er", 9], ["or", 9], ["is", 7], ["al", 7]],
+  G: [["lo", 40], ["on", 31], ["ym", 29], ["ra", 24], ["al", 20]],
+  H: [["et", 39], ["el", 37], ["al", 33], ["yd", 32], ["yp", 31]],
+  I: [["so", 17], ["ri", 7], ["sc", 6], ["ch", 5], ["sa", 5]],
+  J: [["un", 8], ["on", 5], ["an", 5], ["ur", 4], ["oh", 3]],
+  K: [["in", 8], ["al", 7], ["er", 7], ["ol", 6], ["le", 5]],
+  L: [["ep", 85], ["eu", 25], ["op", 16], ["ei", 14], ["in", 14]],
+  M: [["ic", 55], ["on", 42], ["ac", 40], ["ar", 35], ["es", 26]],
+  N: [["eo", 87], ["ot", 23], ["em", 22], ["an", 13], ["eu", 10]],
+  O: [["rt", 23], ["rc", 16], ["ph", 14], ["xy", 11], ["do", 11]],
+  P: [["se", 134], ["la", 67], ["hy", 64], ["ol", 59], ["le", 53]],
+  Q: [["ue", 5], ["ua", 2], ["ui", 1], ["in", 1]],
+  R: [["ho", 52], ["hi", 29], ["ha", 27], ["hy", 21], ["ei", 11]],
+  S: [["ch", 100], ["te", 76], ["ar", 37], ["ph", 34], ["tr", 33]],
+  T: [["ri", 128], ["et", 41], ["ra", 30], ["ha", 20], ["he", 16]],
+  U: [["ro", 7], ["le", 5], ["ng", 4], ["nc", 4], ["ni", 3]],
+  V: [["er", 12], ["an", 12], ["al", 10], ["it", 7], ["ol", 5]],
+  W: [["ar", 12], ["il", 10], ["al", 6], ["et", 5], ["ol", 5]],
+  X: [["er", 6], ["en", 6], ["an", 6], ["yl", 5], ["ip", 3]],
+  Y: [["am", 4], ["ps", 3], ["ar", 1], ["an", 1], ["ol", 1]],
+  Z: [["yg", 13], ["el", 4], ["os", 4], ["an", 4], ["oo", 4]],
+};
+const OPB_ALIAS_GLOBAL = [["ar", 264], ["al", 240], ["ri", 216], ["ol", 189], ["er", 178]];
+
+function opbBuildRollAlias(letter, rng) {
+  // v6.3: IMMER gültig – >= OPB_ALIAS_MIN_LEN Zeichen, nur [a-z], beginnt mit
+  // dem gezogenen Buchstaben (pathologisch leere Eingabe → Basis "P", damit
+  // selbst der Fallback die API-Mindestlänge erfüllt).
+  const L = String(letter || "").trim().toUpperCase().slice(0, 1) || "P";
+  let pairs = (OPB_ALIAS_PAIRS && OPB_ALIAS_PAIRS[L]) || null;
+  if (!pairs || !pairs.length) pairs = OPB_ALIAS_GLOBAL;
+  let total = 0;
+  for (let i = 0; i < pairs.length; i++) total += (pairs[i][1] || 0);
+  let pick = pairs[0] ? String(pairs[0][0]) : "ar";
+  if (total > 0) {
+    const r = (typeof rng === "function" ? rng() : Math.random()) * total;
+    let acc = 0;
+    for (let i = 0; i < pairs.length; i++) {
+      acc += (pairs[i][1] || 0);
+      if (r < acc) { pick = String(pairs[i][0]); break; }
+    }
+  }
+  let alias = (L + pick).toLowerCase().replace(/[^a-z]/g, "");
+  // Harte Garantie: Mindestlänge + nur [a-z] (API-seitige Validierung)
+  if (alias.length < OPB_ALIAS_MIN_LEN) alias = (L + "ae").toLowerCase();
+  return alias;
+}
 
 /* Modul-Flag für every_load: sig → Zeitstempel des letzten Rolls in DIESER
  * Seiten-Session (gegen Mehrfach-Rolls bei engem Takt/Element-Neubau). */
@@ -3298,6 +3603,9 @@ class OpenPlantbookPlantCard extends HTMLElement {
     this._rollPendingHash = null;
     this._rollTimer = null;
     this._triedAuto = {};      // auto_translate: pid|lang schon ausgelöst
+    this._dataErr = null;      // v6.3: get-Fehler/Timeout (Watchdog) – sichtbar + Retry
+    this._rollErr = null;      // v6.3: Random-Modus Service-Fehler – sichtbar + Retry
+    this._fetchDeadline = null; // v6.3: Watchdog-Zeitstempel (fetch-Start + 15 s)
   }
 
   setConfig(config) {
@@ -3318,10 +3626,14 @@ class OpenPlantbookPlantCard extends HTMLElement {
     this._hass = hass;
     if (!this._built) {
       this._build();
-      opbFetch(hass, this._config.species); // Daten schon beim Laden holen (Integration-Cache 24h)
+      // v6.3 (B3/D2): gesicherter Fetch – Fehler UND Timeout (404 → die
+      // Integration gibt {} ohne Fehler zurück) werden sichtbar, statt
+      // ewig "Lade Daten…"/leerer Platzhalter zu hängen
+      this._fetchGuarded(hass, this._config.species);
       // v6.2: Random-Modus – NUR bei echtem (Neu-)Load, nie bei hass-Ticks!
       this._decideRoll(hass);
     }
+    this._watchFetch(hass); // v6.3: Watchdog für die Plant-Entität
     this._rollTick(hass);
     this._maybeAutoTranslate(hass);
     opbRefreshModal(hass);
@@ -3333,7 +3645,9 @@ class OpenPlantbookPlantCard extends HTMLElement {
   /* Karten-Picker (v5): lauffähige Start-Config (species fehlt sonst →
      setConfig() würde werfen und der Picker die Karte aussortieren). */
   static getStubConfig() {
-    return { species: "monstera" };
+    // v6.3: gültiger pid als Testpflanze – "monstera" allein → 404 (detail
+    // braucht den vollen Namen, z. B. "monstera deliciosa"/"fuchsia triphylla")
+    return { species: "fuchsia triphylla" };
   }
 
   /* Signatur DERSER KARTEN-CONFIG → State-Namespace (zwei Plant-Cards
@@ -3350,7 +3664,7 @@ class OpenPlantbookPlantCard extends HTMLElement {
     const now = Date.now();
     if (state && state.species && !opbPlantNeedRoll(mode, cfg, state, now, sig)) {
       this._species = state.species;
-      opbFetch(hass, this._species);
+      this._fetchGuarded(hass, this._species); // v6.3: gesichert (+ Watchdog)
       return;
     }
     this._species = cfg.species || null; // Übergabe, bis der Roll fertig ist
@@ -3360,10 +3674,42 @@ class OpenPlantbookPlantCard extends HTMLElement {
   _startRoll(hass, sig, attempt) {
     if (this._rollTimer) { clearTimeout(this._rollTimer); this._rollTimer = null; }
     const letter = opbPickWeightedLetter();
-    this._roll = { sig: sig, letter: letter, attempts: (attempt || 0) + 1 };
+    // v6.3 (B1/D1): GÜLTIGER Alias – API-Minimum sind 3 Zeichen (Buchstabe +
+    // 2 gewichtete Folgezeichen aus GBIF-Daten). Einzelbuchstabe → 400 und
+    // Endlos-"Zufallspflanze wird gewählt…" war genau dieser Bug.
+    const alias = opbBuildRollAlias(letter);
+    this._roll = { sig: sig, letter: letter, alias: alias, attempts: (attempt || 0) + 1 };
+    this._rollErr = null;
     this._rollPendingHash = opbSearchHash(hass.states[OPB_SEARCH]);
     OPB_PLANT_ROLLS[sig] = Date.now(); // Modul-Flag (every_load-Cooldown)
-    hass.callService(OPB_DOMAIN, "search", { alias: letter });
+    // v6.3: Roll-Diagnostik sichtbar machen (pro Versuch in console.debug)
+    console.debug("[openplantbook] Roll-Versuch " + this._roll.attempts
+      + ": Buchstabe " + letter + " → Alias „" + alias + "“");
+    // v6.3 (B3): Service-Fehler → sichtbarer Fehler + Retry, keine stille
+    // Auto-Schleife (jeder Fehlversuch würde sonst wieder toasts/400-produzieren)
+    const self = this;
+    let p;
+    try {
+      p = hass.callService(OPB_DOMAIN, "search", { alias: alias });
+    } catch (e) {
+      console.warn("[openplantbook] Random-Modus: Suche nicht startbar (Alias „"
+        + alias + "“):", e);
+      self._roll = null;
+      self._rollErr = true;
+      self._render();
+      return;
+    }
+    if (p && p.catch) {
+      p.catch((err) => {
+        console.warn("[openplantbook] Random-Modus: Suche fehlgeschlagen (Alias „"
+          + alias + "“):", (err && (err.message || err)) || err);
+        if (!self._roll || self._roll.alias !== alias) return; // schon abgelöst
+        if (self._rollTimer) { clearTimeout(self._rollTimer); self._rollTimer = null; }
+        self._roll = null;
+        self._rollErr = true;
+        self._render();
+      });
+    }
     // Timeout: liefert die Suche nichts (Entity fehlt/träge), nächster Buchstabe
     this._rollTimer = setTimeout(() => this._rollTimeout(hass), 12000);
     this._render();
@@ -3382,7 +3728,7 @@ class OpenPlantbookPlantCard extends HTMLElement {
       + "Buchstaben-Versuchen – Fallback auf config species.");
     this._roll = null;
     this._species = (this._config || {}).species || null;
-    opbFetch(hass, this._species);
+    this._fetchGuarded(hass, this._species); // v6.3: gesichert (+ Watchdog)
     this._render();
   }
 
@@ -3406,6 +3752,75 @@ class OpenPlantbookPlantCard extends HTMLElement {
     this._applyRoll(hass, r.sig, pid);
   }
 
+  /* v6.3 (B3/D2): gesicherter get-Call – Service-Fehler (Rate-Limit, Auth,
+     Race-Guard der Integration) werden hier abgefangen und als SICHTBARER
+     Fehler + Retry-Button gerendert (nie Endlos-Zustand). */
+  _fetchGuarded(hass, sp) {
+    if (!sp) return;
+    if (this._fetchDeadline === null) {
+      this._fetchDeadline = Date.now() + OPB_FETCH_TIMEOUT_MS;
+    }
+    const self = this;
+    let p;
+    try {
+      p = hass.callService(OPB_DOMAIN, "get", { species: sp, include: "care" });
+    } catch (e) {
+      console.info("[openplantbook] openplantbook.get nicht startbar (" + sp + "):", e);
+      self._dataErr = true;
+      self._fetchDeadline = null;
+      self._render();
+      return;
+    }
+    if (p && p.catch) {
+      p.catch((err) => {
+        console.info("[openplantbook] openplantbook.get fehlgeschlagen (" + sp + "):",
+          (err && (err.message || err)) || err);
+        self._dataErr = true;
+        self._fetchDeadline = null;
+        self._render();
+      });
+    }
+  }
+
+  /* v6.3 (B3/D2): Watchdog – liefert die Integration bei ungültigem pid {} ohne
+     Fehler zurück (404, z. B. "monstera" statt "monstera deliciosa"), entsteht
+     KEINE Entität und die Karte würde ewig warten. Nach OPB_FETCH_TIMEOUT_MS
+     ohne Entität (und ohne Bibliotheks-Snapshot) → sichtbarer Fehler + Retry. */
+  _watchFetch(hass) {
+    const sp = this._species || (this._config && this._config.species);
+    if (!sp || this._roll) return; // während eines Rolls meldet _rollErr
+    if (hass.states[opbEntityId(sp)]) {
+      this._dataErr = null;       // Daten sind da → Fehler weg
+      this._fetchDeadline = null;
+      return;
+    }
+    if (opbLibraryGet(sp)) return; // Snapshot vorhanden → Modal renderbar
+    if (this._fetchDeadline !== null && Date.now() >= this._fetchDeadline) {
+      this._dataErr = true;
+      this._fetchDeadline = null;
+    }
+  }
+
+  /* v6.3: Retry-Knopf – Fehlerzustand räumen; Random-Modus ohne Art würfelt
+     neu, sonst wird die Art erneut (gesichert) geladen. */
+  _retryLoad() {
+    const hadRollErr = !!this._rollErr;
+    this._rollErr = null;
+    this._dataErr = null;
+    this._fetchDeadline = null;
+    const cfg = this._config || {};
+    // Roll-Fehler (oder Random-Modus ohne Species) → NEUER Wurf; Daten-Fehler
+    // einer bekannten Pflanze → erneuter (gesicherter) Abruf
+    if (hadRollErr || (!this._species && opbPlantMode(cfg) !== "fixed")) {
+      this._startRoll(this._hass, this._plantSig(), 0);
+      this._render();
+      return;
+    }
+    const sp = this._species || cfg.species;
+    if (sp) this._fetchGuarded(this._hass, sp);
+    this._render();
+  }
+
   _applyRoll(hass, sig, pid) {
     this._roll = null;
     this._species = pid;
@@ -3424,7 +3839,7 @@ class OpenPlantbookPlantCard extends HTMLElement {
     // im Random-Modus nicht zur gerollten Pflanze. Übersetzung nur via
     // auto_translate (Token-Sparung) – siehe _maybeAutoTranslate.
     opbLibraryUpsert(hass, pid, {});
-    opbFetch(hass, pid);
+    this._fetchGuarded(hass, pid); // v6.3: gesichert (+ Watchdog)
     this._render();
   }
 
@@ -3466,6 +3881,14 @@ class OpenPlantbookPlantCard extends HTMLElement {
           background: transparent; color: inherit; font-size: .8em; padding: 2px 8px;
           cursor: pointer; line-height: 1; flex: none; }
         .opb-plant-pid { opacity: .6; font-style: italic; font-size: .9em; margin-top: 2px; }
+        /* v6.3: Lade-Fehler sichtbar + Retry (nie Endlos-Zustand) */
+        .opb-plant-err { color: #e67e22; font-size: .9em; }
+        .opb-plant-retry { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
+          background: transparent; color: inherit; font-size: .8em; padding: 1px 8px;
+          cursor: pointer; margin-left: 6px; }
+        /* v6.3 (D3): show_care – Pflegehinweise unter dem Bild (Opt-in) */
+        .opb-plant-care { margin-top: 8px; border-top: 1px solid rgba(128,128,128,.25);
+          padding-top: 6px; font-size: .92em; }
       </style>
       <div class="card" title="${opbEsc(t.clickHint)}">
         <div class="opb-plant-media"></div>
@@ -3476,6 +3899,7 @@ class OpenPlantbookPlantCard extends HTMLElement {
             <button class="opb-plant-refresh" title="${opbEsc(t.plantRefresh)}">⟳</button>
           </div>
           <div class="opb-plant-pid"></div>
+          <div class="opb-plant-care" style="display:none"></div>
         </div>
       </div>`;
     const self = this;
@@ -3527,7 +3951,13 @@ class OpenPlantbookPlantCard extends HTMLElement {
     rfBtn.onclick = (ev) => {
       ev.stopPropagation();
       const sp = self._species || self._config.species;
-      if (sp && self._hass) self._hass.callService(OPB_DOMAIN, "get", { species: sp, include: "care" });
+      if (!sp || !self._hass) return;
+      // v6.3: manueller Refresh räumt den Fehlerzustand und nutzt den
+      // gesicherten Fetch (Watchdog + sichtbarer Fehler bei Rejection)
+      self._dataErr = null;
+      self._fetchDeadline = null;
+      self._fetchGuarded(self._hass, sp);
+      self._render();
     };
   }
 
@@ -3550,9 +3980,45 @@ class OpenPlantbookPlantCard extends HTMLElement {
     }
     if (titleEl) titleEl.textContent = cfg.title || sp || "";
     if (pidEl) {
-      // Während eines Rolls: Statusmeldung statt pid (i18n)
-      pidEl.textContent = this._roll ? t.picking
-        : ((st && st.attributes.pid) ? st.attributes.pid : (sp || ""));
+      if (this._roll) {
+        // Während eines Rolls: Statusmeldung statt pid (i18n)
+        pidEl.textContent = t.picking;
+      } else if (this._dataErr || this._rollErr) {
+        // v6.3 (B3/D2): Fehler SICHTBAR + Retry – statt Endlos-Zustand
+        const msg = this._rollErr ? t.rollFail : t.loadFail;
+        pidEl.innerHTML = '<span class="opb-plant-err">⚠ ' + opbEsc(msg) + "</span>"
+          + '<button class="opb-plant-retry">⟳ ' + opbEsc(t.retry) + "</button>"
+          + (this._rollErr ? "" : '<div style="font-size:.85em;opacity:.75">'
+            + opbEsc(t.loadFailHint) + "</div>");
+        const rb = pidEl.querySelector(".opb-plant-retry");
+        if (rb) rb.onclick = (ev) => { ev.stopPropagation(); this._retryLoad(); };
+      } else {
+        pidEl.textContent = (st && st.attributes.pid) ? st.attributes.pid : (sp || "");
+      }
+    }
+    // v6.3 (D3): show_care (Opt-in, Default false) – Pflegehinweise unter dem
+    // Bild. Sprach-Semantik wie A3: frischer Cache-Treffer der UI-Sprache wird
+    // sofort angewendet, sonst bleiben die Originaldaten (harter Fallback).
+    const careEl = this.shadowRoot.querySelector(".opb-plant-care");
+    if (careEl) {
+      if (cfg.show_care === true && sp) {
+        const view = opbResolvePlantView(this._hass, sp, opbLibraryGet(sp));
+        const langR = opbResolveLang(this._hass, opbEffectiveLang(cfg));
+        const trEntry = (opbCacheLoad().translations || {})[sp + "|" + langR];
+        const trMap = (trEntry && opbCacheFresh(trEntry, opbCacheDays(cfg))
+          && trEntry.map) || null;
+        const rows = OPB_CARE_FIELDS.filter((k) => view.care[k]).map((k) => {
+          const label = t.careLabels[k] || k;
+          const txt = (trMap && trMap[k]) || view.care[k]; // fehlt → Original
+          return '<div class="opb-care"><b>' + opbEsc(label) + ":</b> " + opbEsc(txt) + "</div>";
+        }).join("");
+        careEl.innerHTML = rows
+          ? '<div class="opb-care-title">' + opbEsc(t.care) + "</div>" + rows
+          : "";
+        careEl.style.display = rows ? "" : "none";
+      } else {
+        careEl.style.display = "none";
+      }
     }
     // v6.2.1: Sprach-Dropdown (Optionen nur bei echter Änderung – nie, solange offen)
     const langSel = this.shadowRoot.querySelector(".opb-plant-lang");
@@ -3915,6 +4381,9 @@ class OpbConfigForm extends HTMLElement {
           <label style="display:flex;align-items:center;gap:8px">
             <input class="cfg-showc" type="checkbox" ${c.show_copy_button !== false ? "checked" : ""}>
             Kopieren-Button im Info-Fenster anzeigen (show_copy_button)</label>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input class="cfg-showcare" type="checkbox" ${c.show_care ? "checked" : ""}>
+            Pflegehinweise unter dem Bild anzeigen (show_care)</label>
           <label>Übersetzungs-Agent (agent)<br>
             <select class="cfg-agent" style="width:100%">${X.agentOpts}</select>
             <span class="cfg-agentfree-row" style="display:${(!X.agentInList && c.agent) || c.agent === "__free__" ? "" : "none"}">
@@ -3977,6 +4446,7 @@ class OpbConfigForm extends HTMLElement {
         c.show_lang_selector = !!g(".cfg-showl").checked;
         c.show_image_refresh = !!g(".cfg-showr").checked;
         c.show_copy_button = !!g(".cfg-showc").checked;
+        c.show_care = !!g(".cfg-showcare").checked; // v6.3 (Opt-in, Default false)
       } else {
         // ── wiki-card ──
         setOrDel("title", g(".cfg-title").value.trim());
@@ -4042,9 +4512,9 @@ window.customCards.push(
   { type: "openplantbook-plant-card", name: "OpenPlantbook Pflanze",
     description: "Pflanzenkarte – Klick öffnet ein Info-Fenster mit Pflegehinweisen (± Übersetzung) + Kopieren-Button und legt einen Bibliotheks-Eintrag an; optional Random-Modus (Pflanze des Tages / Intervall / jeder Load)" },
 );
-/* Diagnose-Marker (v6.2): In der Browser-Konsole `window.__openplantbookVersion`
-   prüfen – muss "6.2.1" sein. Steht dort undefined/6.1/6.0/5.2 (oder fehlt der
-   Log "v6.2.1 geladen"), dann lädt HA noch ein ALTES Resource bzw. der Browser-Cache
-   liefert eines → Resource austauschen + Hardrefresh. */
+/* Diagnose-Marker (v6.3): In der Browser-Konsole `window.__openplantbookVersion`
+   prüfen – muss "6.3.0" sein. Steht dort undefined/6.2/6.1/6.0/5.2 (oder fehlt
+   der Log "v6.3.0 geladen"), dann lädt HA noch ein ALTES Resource bzw. der
+   Browser-Cache liefert eines → Resource austauschen + Hardrefresh. */
 window.__openplantbookVersion = OPB_VERSION;
-console.info("%c OpenPlantbook-Wiki-Cards v6.2.1 geladen ", "color:#4caf50;font-weight:bold");
+console.info("%c OpenPlantbook-Wiki-Cards v6.3.0 geladen ", "color:#4caf50;font-weight:bold");
