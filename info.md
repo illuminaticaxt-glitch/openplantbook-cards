@@ -1,5 +1,9 @@
 # OpenPlantbook Cards
 
+<p align="center">
+  <img src="logo.png" alt="OpenPlantbook Cards" width="96">
+</p>
+
 Two Lovelace cards for the [OpenPlantbook](https://open.plantbook.io/) plant database:
 
 1. **OpenPlantbook Wiki Card** – mini wiki with search bar, detail view, history,

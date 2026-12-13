@@ -1,5 +1,9 @@
 # 🌿 OpenPlantbook Cards for Home Assistant
 
+<p align="center">
+  <img src="logo.png" alt="OpenPlantbook Cards — a leaf growing out of an open book" width="128">
+</p>
+
 Two polished Lovelace cards for the [OpenPlantbook](https://open.plantbook.io/) plant database —
 a **mini wiki** with search, detail view, history, favorites and a personal plant
 **library 🌱** with local-first search and optional AI translation, plus a
@@ -216,4 +220,5 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## 📄 License
 
-[MIT](LICENSE)
+[MIT](LICENSE) — the logo (`logo.png`, `social-preview.png`) is part of this repo
+and carries the same MIT license.
