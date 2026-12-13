@@ -1,6 +1,31 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1
+
+## 🐛 v6.2.1 (Sprach-Dropdown: Style, „Auto“ = Systemsprache, Flicker-Fix)
+
+- **„⚙ Config folgen“ entfernt:** Die Option war überflüssig – „🌐 Auto“
+  erledigt dasselbe: Die Auto-Auswahl löscht die gespeicherte Laufzeit-Wahl
+  (localStorage `opb_wiki_lang`), damit `language` aus der Config/YAML bzw.
+  die System-Sprache wieder wirkt.
+- **„Auto“ = Systemsprache:** Vorher folgte „Auto“ nur der HA-Oberflächensprache
+  (`hass.language`) – dadurch wirkte es auf den ersten Blick wie die UI-Sprache
+  statt der Systemsprache. Neu: `navigator.language(s)` (Browser/Betriebssystem)
+  → `hass.language` → `en`. Die Auflösung bleibt im Label sichtbar
+  („🌐 Auto (RU)“); Titel/Tooltip, Editor und README erklären die Priorität:
+  **explizite Dropdown-Wahl > `language` (Config/YAML) > Auto = Systemsprache
+  → HA-UI → en**.
+- **Flicker-Fix:** Die Dropdown-Optionen werden nie mehr neu gebaut, solange
+  das Menü Fokus/offen hat (ausstehende Updates werden bis zum `focusout`
+  deferred); das Titel-Attribut ändert sich nur bei echtem Textwechsel (kein
+  Attribut-Churn pro hass-Tick). Betrifft beide Karten (Wiki + Plant-Card).
+- **Style-Fix:** Kopfzeile darf umbrechen (`flex-wrap`), Sprach-Select
+  `flex: none` + `max-width` – kein Überstehen bei hohem Seiten-Zoom mehr;
+  das „Riesen-Feld“ bei 2-Zeichen-Auswahl kam vom langen Options-Text
+  („⚙ Config folgen (XX)“) und entfällt mit der Option.
+- **Kompatibilität:** Gespeicherte Laufzeit-Wahl bleibt erhalten; ein
+  gespeichertes „auto“ (Alt-Wahl aus v6.2.0) gilt ab jetzt wieder als
+  „keine explizite Wahl“ (Config/System wirkt). Cache/Migration unverändert.
 
 ## ✨ v6.2 (Teilübersetzungs-Fix + Sprach-UX + Kopier-Button + Random-Modus)
 

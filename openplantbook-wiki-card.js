@@ -1,5 +1,5 @@
 /*
- * OpenPlantbook Wiki & Plant Cards für Home Assistant  (v6.2)
+ * OpenPlantbook Wiki & Plant Cards für Home Assistant  (v6.2.1)
  * =========================================================
  * Zwei Karten in einer Datei (Single-File-JS, KEINE Abhängigkeiten, KEIN Build-Step):
  *  1) custom:openplantbook-wiki-card   → Mini-Wiki mit Suchleiste, Ergebnisliste,
@@ -68,6 +68,26 @@
  *   YAML-Cards mit initial_query: das Feld wird stillschweigend ignoriert
  *   (kein Fehler, keine Suche) und verschwindet beim Speichern im Editor.
  *
+ * ── NEU in v6.2.1 ──────────────────────────────────────────────────────
+ * • Sprach-Dropdown überarbeitet (Style + UX + Flicker-Fix):
+ *   – Option „⚙ Config folgen“ ENTFERNT: „🌐 Auto“ erledigt dasselbe –
+ *     die Auto-Auswahl löscht die gespeicherte Laufzeit-Wahl, damit
+ *     Config (YAML) bzw. System-Sprache wieder wirkt.
+ *   – „Auto“ folgt jetzt der SYSTEM-Sprache: navigator.language(s)
+ *     (Browser/Betriebssystem, i. d. R. = OS-Sprache) → dann die HA-
+ *     Oberflächensprache (hass.language) → en als Notnagel. Vorher galt
+ *     nur hass.language, dadurch wirkte „Auto“ wie die UI-Sprache statt
+ *     wie die Systemsprache (jetzt klar in Titel/Tooltip/README).
+ *   – Priorität: explizite Dropdown-Wahl > `language` (Config/YAML) >
+ *     Auto = Systemsprache → HA-UI-Sprache → en.
+ *   – Flicker-Fix: Optionen werden NIE neu gebaut, solange das Dropdown
+ *     Fokus/offen hat (deferred bis zum focusout); Titel-Attribut nur bei
+ *     echter Textänderung (kein Attribut-Churn pro hass-Tick).
+ *   – Style: Kopfzeile darf umbrechen (flex-wrap), Select flex:none +
+ *     max-width – passt jetzt auch bei hohem Seiten-Zoom ins Fenster;
+ *     der lange Options-Text („⚙ Config folgen (XX)“) war die Ursache
+ *     für das „Riesen-Feld“ bei nur 2 Zeichen – entfällt mit der Option.
+ *
  * ── NEU in v6.2 ────────────────────────────────────────────────────────
  * • BUGFIX „Teilübersetzung bleibt hängen": LLM-Antworten, die NUR Namen
  *   (common_names) lieferten, galten als „fertig" – Care-Texte blieben EN
@@ -94,7 +114,8 @@
  *   folgen (XX)" (gespeicherte Wahl löschen → `language` aus Config/YAML
  *   wirkt wieder), Auto-Option zeigt die Auflösung („🌐 Auto (DE)"), Titel +
  *   Editor erklären die Priorität: gespeicherte Wahl > language (Config) >
- *   auto > Systemsprache (→ en). Sonst unverändert.
+ *   auto > Systemsprache (→ en). Sonst unverändert. (V6.2.1: die Option
+ *   „⚙ Config folgen“ entfällt – „🌐 Auto“ erledigt dasselbe, s. o.)
  * • KOPIER-BUTTON 📋 (grün, rechteckig, Kleinschrift – gleiche Designsprache
  *   wie der Translate-Button, reines CSS): kopiert EINEN Plaintext-Block
  *   (Anzeigename + botanisch, gewöhnliche Namen, Pflege mit Sprachangabe –
@@ -204,8 +225,8 @@
  *   füllt sich damit zuverlässig. Die Registrierung warnt jetzt deutlich, wenn
  *   ein ALTES Resource (v3/v4) denselben Kartennamen schon registriert hat –
  *   die häufigste Cache-/Versions-Ursache. Diagnose: Browser-Konsole muss
- *   "OpenPlantbook-Wiki-Cards v6.2.0 geladen" zeigen bzw.
- *   window.__openplantbookVersion === "6.2.0" (sonst altes Resource im Spiel →
+ *   "OpenPlantbook-Wiki-Cards v6.2.1 geladen" zeigen bzw.
+ *   window.__openplantbookVersion === "6.2.1" (sonst altes Resource im Spiel →
  *   Resource austauschen + Hardrefresh). AKTUELLE HA-Versionen ohne
  *   Unterstützung für Custom-Editoren zeigen weiterhin nur YAML – dann bleibt
  *   YAML der Weg (alle Optionen sind weiter oben dokumentiert).
@@ -229,9 +250,11 @@
  *                                        der Wert wird wie ein Suchergebnis-Klick
  *                                        behandelt → landet auch in der Bibliothek)
  *   language: auto                       (optional: auto | ru | de | zh | en | fr | es | pt;
- *                                        nur DEFAULT – die Laufzeit-Auswahl im
- *                                        Dropdown wird in localStorage (opb_wiki_lang)
- *                                        gespeichert und gewinnt immer)
+ *                                        nur DEFAULT für den Auto-Modus – eine
+ *                                        explizite Laufzeit-Wahl im Dropdown wird
+ *                                        in localStorage (opb_wiki_lang) gespeichert
+ *                                        und gewinnt immer. „Auto“ = Systemsprache
+ *                                        (navigator) → HA-UI-Sprache → en)
  *   cache_days: 30                       (optional: Daten-Cache in Tagen. Gilt NUR für
  *                                        searches, translations UND names.
  *                                        -1 = nie löschen, 0 = Daten-Cache aus.
@@ -353,7 +376,7 @@
  * Übersetzungen werden erkannt und mit partial/missing markiert (s. o.).
  */
 
-const OPB_VERSION = "6.2.0"; // Diagnose-Marker (window.__openplantbookVersion)
+const OPB_VERSION = "6.2.1"; // Diagnose-Marker (window.__openplantbookVersion)
 const OPB_DOMAIN = "openplantbook";
 const OPB_SEARCH = "openplantbook.search_result";
 const OPB_CACHE_KEY = "opb_wiki_cache_v2";
@@ -476,8 +499,7 @@ const OPB_I18N = {
     copied: "✓ Kopiert",
     copyFail: "⚠ Kopieren fehlgeschlagen",
     translatePartial: (f) => "Übersetzung unvollständig (fehlt: " + f.join(", ") + ")",
-    followConfig: "⚙ Config folgen",
-    langPriority: "Priorität: gespeicherte Wahl > language (Config) > Auto (Systemsprache)",
+    langPriority: "Priorität: Dropdown-Wahl > language (Config/YAML) > Auto = Systemsprache (Browser/OS → HA-Oberfläche → en)",
     picking: "🎲 Zufallspflanze wird gewählt…",
     plantRefresh: "Pflanzendaten aktualisieren",
     optimal: "Optimale Bedingungen",
@@ -545,8 +567,7 @@ const OPB_I18N = {
     copied: "✓ Скопировано",
     copyFail: "⚠ Не удалось скопировать",
     translatePartial: (f) => "Перевод неполный (не хватает: " + f.join(", ") + ")",
-    followConfig: "⚙ Как в конфиге",
-    langPriority: "Приоритет: сохранённый выбор > language (конфиг) > Auto (язык системы)",
+    langPriority: "Приоритет: выбор в меню > language (конфиг/YAML) > Auto = язык системы (браузер/ОС → интерфейс HA → en)",
     picking: "🎲 Выбираем случайное растение…",
     plantRefresh: "Обновить данные растения",
     optimal: "Оптимальные условия",
@@ -614,8 +635,7 @@ const OPB_I18N = {
     copied: "✓ 已复制",
     copyFail: "⚠ 复制失败",
     translatePartial: (f) => "翻译不完整（缺少：" + f.join(", ") + "）",
-    followConfig: "⚙ 跟随配置",
-    langPriority: "优先级：已保存的选择 > language（配置）> Auto（系统语言）",
+    langPriority: "优先级：下拉菜单选择 > language（配置/YAML）> Auto = 系统语言（浏览器/操作系统 → HA 界面 → en）",
     picking: "🎲 正在选择随机植物…",
     plantRefresh: "刷新植物数据",
     optimal: "最佳条件",
@@ -683,8 +703,7 @@ const OPB_I18N = {
     copied: "✓ Copied",
     copyFail: "⚠ Copy failed",
     translatePartial: (f) => "Translation incomplete (missing: " + f.join(", ") + ")",
-    followConfig: "⚙ Follow config",
-    langPriority: "Priority: saved choice > language (config) > Auto (system language)",
+    langPriority: "Priority: dropdown choice > language (config/YAML) > Auto = system language (browser/OS → HA UI → en)",
     picking: "🎲 Picking a random plant…",
     plantRefresh: "Refresh plant data",
     optimal: "Optimal conditions",
@@ -753,8 +772,7 @@ const OPB_I18N = {
     copied: "✓ Copié",
     copyFail: "⚠ Échec de la copie",
     translatePartial: (f) => "Traduction incomplète (manquant : " + f.join(", ") + ")",
-    followConfig: "⚙ Suivre la config",
-    langPriority: "Priorité : choix enregistré > language (config) > Auto (langue système)",
+    langPriority: "Priorité : choix du menu > language (config/YAML) > Auto = langue du système (navigateur/OS → interface HA → en)",
     picking: "🎲 Choix d'une plante au hasard…",
     plantRefresh: "Actualiser les données de la plante",
     optimal: "Conditions optimales",
@@ -822,8 +840,7 @@ const OPB_I18N = {
     copied: "✓ Copiado",
     copyFail: "⚠ Error al copiar",
     translatePartial: (f) => "Traducción incompleta (falta: " + f.join(", ") + ")",
-    followConfig: "⚙ Seguir la config",
-    langPriority: "Prioridad: elección guardada > language (config) > Auto (idioma del sistema)",
+    langPriority: "Prioridad: elección del menú > language (config/YAML) > Auto = idioma del sistema (navegador/SO → interfaz HA → en)",
     picking: "🎲 Eligiendo una planta al azar…",
     plantRefresh: "Actualizar datos de la planta",
     optimal: "Condiciones óptimas",
@@ -891,8 +908,7 @@ const OPB_I18N = {
     copied: "✓ Copiado",
     copyFail: "⚠ Falha ao copiar",
     translatePartial: (f) => "Tradução incompleta (faltando: " + f.join(", ") + ")",
-    followConfig: "⚙ Seguir a config",
-    langPriority: "Prioridade: escolha salva > language (config) > Auto (idioma do sistema)",
+    langPriority: "Prioridade: escolha no menu > language (config/YAML) > Auto = idioma do sistema (navegador/SO → interface HA → en)",
     picking: "🎲 Escolhendo uma planta aleatória…",
     plantRefresh: "Atualizar dados da planta",
     optimal: "Condições ideais",
@@ -901,14 +917,31 @@ const OPB_I18N = {
     imgWord: "Imagem",
     source: "Fonte",
   },
-};/* Sprach-Auflösung: auto → bekannte Sprache der HA-Instanz → en */
+};
+/* Sprach-Auflösung. v6.2.1: "auto" = SYSTEM-Sprache – zuerst die
+   Browser-/Betriebssystem-Sprache (navigator.language(s); i. d. R. = OS-
+   Sprache), dann die HA-Oberflächensprache (hass.language), zuletzt en als
+   Notnagel. (Vor v6.2.1 galt nur hass.language – dadurch wirkte „Auto“ wie
+   die UI-Sprache statt wie die Systemsprache.) */
+function opbSystemLang() {
+  try {
+    const cands = (navigator.languages && navigator.languages.length)
+      ? Array.prototype.slice.call(navigator.languages)
+      : [navigator.language];
+    for (let i = 0; i < cands.length; i++) {
+      const l = String(cands[i] || "").slice(0, 2).toLowerCase();
+      if (l !== "auto" && OPB_LANGS.indexOf(l) >= 0) return l;
+    }
+  } catch (e) { /* navigator fehlt (Test/SSR) → Fallback über hass.language */ }
+  return null;
+}
 function opbResolveLang(hass, langCfg) {
   let lang = String(langCfg || "auto").toLowerCase();
   if (lang === "auto") {
-    const hl = String((hass && hass.language) || "en").slice(0, 2).toLowerCase();
-    lang = OPB_I18N[hl] ? hl : "en";
+    lang = opbSystemLang()
+      || String((hass && hass.language) || "en").slice(0, 2).toLowerCase();
   }
-  return OPB_I18N[lang] ? lang : "en";
+  return (lang !== "auto" && OPB_LANGS.indexOf(lang) >= 0) ? lang : "en";
 }
 
 function opbGetT(hass, langCfg) {
@@ -916,34 +949,40 @@ function opbGetT(hass, langCfg) {
 }
 
 /* Persistierte Laufzeit-Sprachwahl (Dropdown in der Karte).
-   Config `language` ist nur der DEFAULT – die gespeicherte Auswahl gewinnt.
-   v6.2: Die effektive Sprache ist IMMER sichtbar. Priorität (dokumentiert in
-   README + Editor):
-     1) gespeicherte Wahl (localStorage opb_wiki_lang, Laufzeit-Dropdown)
-     2) language aus der Config (YAML/Editor)
-     3) "auto" → Systemsprache der HA-Instanz (→ en als Notnagel)
-   Dropdown-Option "⚙ Config folgen (XX)" löscht die gespeicherte Wahl
-   (opbClearSavedLang), damit (2) wieder wirkt; "🌐 Auto (XX)" zeigt die
-   Auflösung von auto. */
+   Config `language` ist nur der DEFAULT für den Auto-Modus – eine explizite
+   Dropdown-Wahl gewinnt immer. Priorität (dokumentiert in README + Editor),
+   v6.2.1:
+     1) explizite Wahl im Dropdown (localStorage opb_wiki_lang)
+     2) `language` aus der Config (YAML/Editor), wenn nicht "auto"
+     3) "auto" = SYSTEM-Sprache: Browser/OS (navigator.language) →
+        HA-Oberflächensprache (hass.language) → en als Notnagel
+   Die Option „🌐 Auto (XX)“ zeigt die Auflösung und LÖSCHT bei Auswahl die
+   gespeicherte Wahl (opbClearSavedLang) – dadurch wirken (2)/(3) wieder.
+   (Die frühere Option „⚙ Config folgen“ entfällt in v6.2.1 – genau das
+   leistet „Auto“.) */
 function opbSavedLang() {
   try { return localStorage.getItem(OPB_LANG_KEY); } catch (e) { return null; }
 }
 function opbSaveLang(l) {
   try { localStorage.setItem(OPB_LANG_KEY, l); } catch (e) {}
 }
-/* v6.2: "Config folgen" – gespeicherte Laufzeit-Wahl löschen */
+/* v6.2: gespeicherte Laufzeit-Wahl löschen – v6.2.1 macht das die
+   „Auto“-Option (ersetzt das entfernte „⚙ Config folgen“) */
 function opbClearSavedLang() {
   try { localStorage.removeItem(OPB_LANG_KEY); } catch (e) {}
 }
 function opbEffectiveLang(cfg) {
   const saved = opbSavedLang();
-  const l = String(saved || (cfg && cfg.language) || "auto").toLowerCase();
+  // v6.2.1: gespeichertes "auto" (Alt-Wahl aus dem v6.2.0-Dropdown) = keine
+  // explizite Wahl → Config-Wert bzw. Auto-Kette (System) gilt
+  const l = String((saved && saved !== "auto" ? saved : (cfg && cfg.language))
+    || "auto").toLowerCase();
   return OPB_LANGS.indexOf(l) >= 0 ? l : "auto";
 }
 /* v6.2: nur gültige Sprach-Codes (Dropdown-Select-Zustand) */
 function opbSavedLangValid() {
   const l = String(opbSavedLang() || "").toLowerCase();
-  return OPB_LANGS.indexOf(l) >= 0 ? l : null;
+  return (l && l !== "auto" && OPB_LANGS.indexOf(l) >= 0) ? l : null;
 }
 /* v6.2: Label mit aufgelöster Sprache ("🌐 Auto (DE)") – hass ist optional,
    damit auch der Editor ohne hass-Property sauber rendert */
@@ -956,23 +995,40 @@ function opbLangLabel(l, hass) {
   return l.toUpperCase();
 }
 
-/* v6.2: Options-Markup für ALLE Sprach-Dropdowns (Wiki-Karte UND plant-card –
-   keine Doppel-Logik). Erste Option "⚙ Config folgen (XX)" löscht die
-   gespeicherte Laufzeit-Wahl, damit `language` (Config/YAML) wieder wirkt;
-   sie ist markiert, solange KEINE gültige Wahl gespeichert ist. XX = die
-   aktuelle Auflösung von cfg.language (macht die Priorität sichtbar). */
+/* v6.2.1: Options-Markup für ALLE Sprach-Dropdowns (Wiki-Karte UND plant-card
+   – keine Doppel-Logik). Erste Option „🌐 Auto (XX)“ = Systemsprache folgen
+   (via `language` aus der Config/YAML, wenn gesetzt); sie ist markiert,
+   solange KEINE explizite Wahl gespeichert ist. Die frühere Option
+   „⚙ Config folgen (XX)“ wurde ENTFERNT – ihre Funktion (gespeicherte Wahl
+   löschen) erledigt jetzt die Auto-Option. XX = aufgelöste Sprache (macht
+   die Priorität sichtbar). */
 function opbLangSelectHtml(hass, cfg) {
-  const t = OPB_I18N[opbResolveLang(hass, opbEffectiveLang(cfg))];
   const saved = opbSavedLangValid();
-  const cfgLang = opbResolveLang(hass, String((cfg && cfg.language) || "auto"));
-  let html = '<option value="__config__"' + (!saved ? " selected" : "") + ' title="'
-    + opbEsc(t.langPriority) + '">'
-    + opbEsc(t.followConfig + " (" + cfgLang.toUpperCase() + ")") + "</option>";
+  let html = "";
   OPB_LANGS.forEach((l) => {
-    html += '<option value="' + l + '"' + (saved === l ? " selected" : "") + ">"
+    const sel = (l === "auto") ? !saved : (saved === l);
+    html += '<option value="' + l + '"' + (sel ? " selected" : "") + ">"
       + opbEsc(opbLangLabel(l, hass)) + "</option>";
   });
   return html;
+}
+/* v6.2.1: Sprach-Dropdown IM PLACE aktualisieren (Wiki- + Plant-Karte):
+   – Titel-Attribut nur bei echter Textänderung (kein Churn pro hass-Tick)
+   – Optionen nur bei ECHTER Änderung neu bauen – und NIE, solange das
+     Dropdown Fokus/offen hat (sonst „flackert“ das offene Menü bzw. springt
+     der Auswahl-Wert zurück). Ausstehende Updates werden beim focusout
+     (oder beim nächsten Render) nachgezogen. */
+function opbLangSelSync(sel, hass, cfg, t, focused) {
+  if (!sel) return;
+  const title = (t && t.langTitle) ? (t.langTitle + " — " + t.langPriority) : "";
+  if (title && sel.title !== title) sel.title = title;
+  const sig = [opbSavedLangValid() || "", String((cfg && cfg.language) || ""),
+    opbResolveLang(hass, "auto"), opbEffectiveLang(cfg)].join("|");
+  if (sel._opbSig === sig) { sel._opbPendSig = ""; return; }
+  if (focused) { sel._opbPendSig = sig; return; } // Dropdown offen/fokussiert → deferren
+  sel.innerHTML = opbLangSelectHtml(hass, cfg);
+  sel._opbSig = sig;
+  sel._opbPendSig = "";
 }
 
 /* ═══════════════════ Cache (localStorage) + Migration v3→v4 ═══════════════════ */
@@ -2278,10 +2334,6 @@ class OpenPlantbookWikiCard extends HTMLElement {
     // vorbelegte Startsuche). Bestehende Configs mit dem Feld laufen einfach
     // weiter: Feld ignorieren, kein Fehler, keine Suche.
     this._config = config || {};
-    // v6.2: Original-Sprache aus Config/YAML merken – „⚙ Config folgen" im
-    // Dropdown stellt diesen Wert wieder her (das Dropdown führt `language`
-    // in der In-Memory-Config mit, damit der Round-Trip sauber bleibt)
-    this._origLang = String((this._config && this._config.language) || "auto").toLowerCase();
   }
 
   /* Visueller Editor: VANILLA-JS-Formular (keine Lit-/Build-Abhängigkeit),
@@ -2365,11 +2417,13 @@ class OpenPlantbookWikiCard extends HTMLElement {
           box-shadow: var(--ha-card-box-shadow, 0 2px 6px rgba(0,0,0,.15));
           padding: 16px; color: var(--primary-text-color, #000); }
         .opb-head { font-size: 1.1em; font-weight: 600; margin-bottom: 10px;
-          display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-        .opb-head-right { display: flex; align-items: center; gap: 6px; }
+          display: flex; align-items: center; justify-content: space-between; gap: 8px;
+          flex-wrap: wrap; }
+        .opb-head-right { display: flex; align-items: center; gap: 6px;
+          flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
         .opb-lang { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
           background: transparent; color: inherit; font-size: .8em; padding: 2px 4px;
-          cursor: pointer; }
+          cursor: pointer; flex: none; max-width: 100%; }
         .opb-cache-clear { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
           background: transparent; color: inherit; font-size: .9em; padding: 2px 8px;
           cursor: pointer; line-height: 1; }
@@ -2473,36 +2527,23 @@ class OpenPlantbookWikiCard extends HTMLElement {
       this._render();
     };
 
-    // Sprach-Dropdown zur Laufzeit; Auswahl persistiert in localStorage.
-    // Config `language` ist nur der Default und wird hier mitgeführt.
-    // v6.2: Option "⚙ Config folgen" löscht die gespeicherte Wahl – damit
-    // wirkt wieder `language` aus der Config/YAML (Priorität sichtbar).
+    // Sprach-Dropdown zur Laufzeit; die Wahl persistiert in localStorage
+    // (opb_wiki_lang). Die Config `language` (YAML) bleibt UNBERÜHRT – sie
+    // ist der DEFAULT für den Auto-Modus.
+    // v6.2.1: „🌐 Auto“ = Systemsprache folgen UND gespeicherte Wahl löschen
+    // (ersetzt die entfernte Option „⚙ Config folgen“); eine explizite
+    // Sprachwahl gewinnt, bis wieder „Auto“ gewählt wird.
     const langSel = this.shadowRoot.querySelector(".opb-lang");
     langSel.onchange = (e) => {
       const v = e.target.value;
-      if (v === "__config__") {
-        // v6.2: Config-Wert wiederherstellen (das Dropdown hatte `language`
-        // mitgeführt) – DANN erst die gespeicherte Wahl löschen, damit die
-        // effektive Sprache wieder = language aus der Config/YAML ist
-        this._config = Object.assign({}, this._config,
-          { language: this._origLang || "auto" });
-        opbClearSavedLang(); // gespeicherte Laufzeit-Wahl löschen
-        this._trTried = {}; // ggf. andere effektive Sprache → Übersetzungen neu erlauben
-        if (opbModal) {
-          opbModal.lang = opbResolveLang(this._hass, opbEffectiveLang(this._config));
-          opbModal.translations = {};
-          opbModal.error = false;
-          opbModal.transFromCache = false;
-          opbRenderModal();
-        }
-        this._render();
-        return;
+      if (v === "auto") {
+        opbClearSavedLang(); // → Config-Wert bzw. System-Sprache wirkt wieder
+      } else {
+        opbSaveLang(v);
       }
-      this._config = Object.assign({}, this._config, { language: v });
-      opbSaveLang(v);
-      this._trTried = {}; // neue Sprache → Übersetzungen neu erlauben
+      this._trTried = {}; // ggf. andere effektive Sprache → Übersetzungen neu erlauben
       if (opbModal) {
-        opbModal.lang = opbResolveLang(this._hass, v);
+        opbModal.lang = opbResolveLang(this._hass, opbEffectiveLang(this._config));
         opbModal.translations = {};
         opbModal.error = false;
         opbModal.transFromCache = false; // v6: neue Sprache → kein ⟳-Zustand
@@ -2510,6 +2551,11 @@ class OpenPlantbookWikiCard extends HTMLElement {
       }
       this._render();
     };
+    // v6.2.1: Nach dem Schließen des Dropdowns ein ausstehendes Options-
+    // Update nachziehen (während Fokus/offen deferred – Anti-Flicker)
+    langSel.addEventListener("focusout", () => {
+      setTimeout(() => this._render(), 0);
+    });
 
     // v6: initial_query ENTFERNT – keine vorbelegte Startsuche mehr.
     // Alte Configs mit diesem Feld werden ignoriert (siehe setConfig).
@@ -2966,18 +3012,13 @@ class OpenPlantbookWikiCard extends HTMLElement {
       ccEl.title = this._cacheClearArmed ? t.sure : t.cacheClear;
       ccEl.classList.toggle("armed", this._cacheClearArmed);
     }
-    // v6.2: Sprach-Dropdown: Titel erklärt die Priorität, Optionen werden
-    // nur bei ECHTER Änderung neu gebaut (nie beim hass-Tick, sonst klemmt
-    // das offene Dropdown / der Fokus)
+    // v6.2.1: Sprach-Dropdown: Titel erklärt die Priorität; Optionen nur bei
+    // ECHTER Änderung neu gebaut – NIE, solange das Dropdown Fokus/offen hat
+    // (Anti-Flicker; deferred bis focusout, dann nachgezogen)
     const langSelEl = this.shadowRoot.querySelector(".opb-lang");
     if (langSelEl) {
-      langSelEl.title = t.langTitle + " — " + t.langPriority;
-      const lsig = [opbSavedLangValid() || "", (this._config && this._config.language) || "",
-        opbResolveLang(this._hass, "auto"), eff].join("|");
-      if (langSelEl._opbSig !== lsig) {
-        langSelEl.innerHTML = opbLangSelectHtml(this._hass, this._config);
-        langSelEl._opbSig = lsig;
-      }
+      opbLangSelSync(langSelEl, this._hass, this._config, t,
+        this.shadowRoot.activeElement === langSelEl);
     }
     inputEl.placeholder = t.placeholder;
     const sr = this._hass.states[OPB_SEARCH];
@@ -3420,7 +3461,7 @@ class OpenPlantbookPlantCard extends HTMLElement {
         .opb-plant-title { font-weight: 600; flex: 1; min-width: 0; }
         .opb-plant-lang { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
           background: transparent; color: inherit; font-size: .8em; padding: 2px 4px;
-          cursor: pointer; flex: none; }
+          cursor: pointer; flex: none; max-width: 100%; }
         .opb-plant-refresh { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
           background: transparent; color: inherit; font-size: .8em; padding: 2px 8px;
           cursor: pointer; line-height: 1; flex: none; }
@@ -3457,14 +3498,14 @@ class OpenPlantbookPlantCard extends HTMLElement {
       opbOpenModal(self._hass, sp, self._config);
     };
     // v6.2: Sprach-Dropdown auf der Karte (show_lang_selector) – gleiches
-    // Verhalten wie im Wiki („⚙ Config folgen" löscht die gespeicherte Wahl)
-    const langSel = this.shadowRoot.querySelector(".opb-plant-lang");
+    // Verhalten wie im Wiki. v6.2.1: „🌐 Auto“ löscht die gespeicherte Wahl
+    // (→ Config-Wert bzw. System-Sprache), eine explizite Wahl gewinnt.
+    const langSel = self.shadowRoot.querySelector(".opb-plant-lang");
     langSel.onchange = (e) => {
       const v = e.target.value;
-      if (v === "__config__") {
+      if (v === "auto") {
         opbClearSavedLang();
       } else {
-        self._config = Object.assign({}, self._config, { language: v });
         opbSaveLang(v);
       }
       if (opbModal) {
@@ -3476,6 +3517,10 @@ class OpenPlantbookPlantCard extends HTMLElement {
       }
       self._render();
     };
+    // v6.2.1: ausstehendes Options-Update nach dem Schließen nachziehen
+    langSel.addEventListener("focusout", () => {
+      setTimeout(() => self._render(), 0);
+    });
     // v6.2: ⟳ Pflanzendaten aktualisieren (show_image_refresh) – erzwingt
     // openplantbook.get für die angezeigte Pflanze (Integration cached 24h)
     const rfBtn = this.shadowRoot.querySelector(".opb-plant-refresh");
@@ -3509,17 +3554,12 @@ class OpenPlantbookPlantCard extends HTMLElement {
       pidEl.textContent = this._roll ? t.picking
         : ((st && st.attributes.pid) ? st.attributes.pid : (sp || ""));
     }
-    // v6.2: Sprach-Dropdown (Optionen nur bei echter Änderung neu bauen)
+    // v6.2.1: Sprach-Dropdown (Optionen nur bei echter Änderung – nie, solange offen)
     const langSel = this.shadowRoot.querySelector(".opb-plant-lang");
     if (langSel) {
       langSel.style.display = cfg.show_lang_selector === false ? "none" : "";
-      const sig = [opbSavedLangValid() || "", cfg.language || "",
-        opbResolveLang(this._hass, "auto"),
-        opbResolveLang(this._hass, opbEffectiveLang(cfg))].join("|");
-      if (langSel._opbSig !== sig) {
-        langSel.innerHTML = opbLangSelectHtml(this._hass, cfg);
-        langSel._opbSig = sig;
-      }
+      opbLangSelSync(langSel, this._hass, cfg, t,
+        this.shadowRoot.activeElement === langSel);
     }
     const rfBtn = this.shadowRoot.querySelector(".opb-plant-refresh");
     if (rfBtn) {
@@ -3703,13 +3743,13 @@ class OpbConfigForm extends HTMLElement {
         savedWarn: saved
           ? '<div style="font-size:.9em;color:#e67e22">⚠ Im Browser ist <b>'
             + saved.toUpperCase() + '</b> gespeichert (Laufzeit-Wahl aus dem Dropdown '
-            + 'in der Karte). Die hier gewählte Sprache wirkt erst, wenn in der Karte '
-            + '„⚙ Config folgen" gewählt wurde (löscht die gespeicherte Wahl).</div>'
+            + 'in der Karte). Die hier gewählte Sprache gilt wieder, sobald in der '
+            + 'Karte „🌐 Auto“ gewählt wird (das löscht die gespeicherte Wahl).</div>'
           : "",
-        langNote: '<small style="opacity:.7">Nur der DEFAULT. Priorität: gespeicherte '
-          + 'Laufzeit-Wahl (Dropdown in der Karte, Browser) &gt; language (hier) &gt; '
-          + 'auto &gt; Systemsprache. Gespeicherte Wahl löschen: „⚙ Config folgen" '
-          + 'in der Karte.</small>',
+        langNote: '<small style="opacity:.7">Nur der DEFAULT (für „Auto“). Priorität: '
+          + 'Laufzeit-Wahl im Dropdown (Browser) &gt; language (hier) &gt; '
+          + 'Auto = Systemsprache (Browser/OS → HA-Oberfläche → en). Gespeicherte '
+          + 'Wahl löschen: in der Karte „🌐 Auto“ wählen.</small>',
       };
       this.innerHTML = this._isPlantForm ? this._plantFormHtml(c, X) : this._wikiFormHtml(c, X);
       const self = this;
@@ -4003,8 +4043,8 @@ window.customCards.push(
     description: "Pflanzenkarte – Klick öffnet ein Info-Fenster mit Pflegehinweisen (± Übersetzung) + Kopieren-Button und legt einen Bibliotheks-Eintrag an; optional Random-Modus (Pflanze des Tages / Intervall / jeder Load)" },
 );
 /* Diagnose-Marker (v6.2): In der Browser-Konsole `window.__openplantbookVersion`
-   prüfen – muss "6.2.0" sein. Steht dort undefined/6.1/6.0/5.2 (oder fehlt der
-   Log "v6.2.0 geladen"), dann lädt HA noch ein ALTES Resource bzw. der Browser-Cache
+   prüfen – muss "6.2.1" sein. Steht dort undefined/6.1/6.0/5.2 (oder fehlt der
+   Log "v6.2.1 geladen"), dann lädt HA noch ein ALTES Resource bzw. der Browser-Cache
    liefert eines → Resource austauschen + Hardrefresh. */
 window.__openplantbookVersion = OPB_VERSION;
-console.info("%c OpenPlantbook-Wiki-Cards v6.2.0 geladen ", "color:#4caf50;font-weight:bold");
+console.info("%c OpenPlantbook-Wiki-Cards v6.2.1 geladen ", "color:#4caf50;font-weight:bold");

@@ -48,11 +48,13 @@ in the frontend · works fully offline with cached data.
 - 🌐 **UI language**: `auto | ru | de | zh | en | fr | es | pt`, runtime
   dropdown, persisted in the browser. The plant display name follows the UI
   language without reload (renamed entries stay sacred).
-  **Language priority (v6.2): saved choice (dropdown) > `language` (config) >
-  `auto` > system language (→ en).** The dropdown makes this visible:
-  "⚙ Follow config (DE)" deletes the saved runtime choice so the config value
-  takes effect again; "🌐 Auto (DE)" shows the resolved language. The editor
-  warns when a runtime choice is stored in the browser.
+  **Language priority (v6.2.1): explicit dropdown choice > `language`
+  (config/YAML) > `auto` = SYSTEM language (browser/OS via
+  `navigator.language` → HA UI language → en).** "🌐 Auto (RU)" shows the
+  resolved language; choosing "🌐 Auto" deletes the stored runtime choice so
+  the config value — then the system language — takes effect again. (The old
+  "⚙ Follow config" option was removed in v6.2.1: Auto does exactly that.)
+  The editor warns when a runtime choice is stored in the browser.
 - 📋 **Copy button (v6.2)**: copies the plant as ONE plaintext block (UTF-8,
   pasteable into any text editor/note chat): display name (botanical), common
   names, care texts with language note (translated when available, otherwise
@@ -128,8 +130,8 @@ in the frontend · works fully offline with cached data.
 
 ### Verify the loaded version
 Browser console: `window.__openplantbookVersion` must show the current version
-(e.g. `"6.2.0"`), and the console must print
-`OpenPlantbook-Wiki-Cards v6.2.0 geladen`.
+(e.g. `"6.2.1"`), and the console must print
+`OpenPlantbook-Wiki-Cards v6.2.1 geladen`.
 
 ---
 
@@ -156,7 +158,7 @@ show_copy_button: true
 |---|---|---|
 | `title` | `Pflanzen-Wiki` | Free card title |
 | `species_helper` | – | e.g. `input_text.pflanze` — open an external plant on click (value is treated like a search-result click → also lands in the library) |
-| `language` | `auto` | `auto \| ru \| de \| zh \| en \| fr \| es \| pt`. Only the DEFAULT. Priority (v6.2): **saved runtime choice > `language` (here) > `auto` > system language (→ en)**. The runtime choice is stored in the browser (`opb_wiki_lang`); "⚙ Follow config" in the card dropdown deletes it so this value takes effect again |
+| `language` | `auto` | `auto \| ru \| de \| zh \| en \| fr \| es \| pt`. Only the DEFAULT for auto mode. Priority (v6.2.1): **dropdown choice > `language` (here) > `auto` = system language (browser/OS → HA UI → en)**. The dropdown choice is stored in the browser (`opb_wiki_lang`); choosing "🌐 Auto" in the card dropdown deletes it so this value (then the system language) takes effect |
 | `cache_days` | `30` | Data cache in days. Applies ONLY to searches, translations and names. `-1` = never expire, `0` = data cache off. Favorites, history and library are USER DATA and are never deleted by `cache_days` |
 | `history_max` | `30` | Max search terms in history. `0`/`-1` = unlimited (visual limit 200 + scroll) |
 | `query_min_len` | `3` | Search terms enter history only if at least this long AND the search returned `count > 0`. `0` = no length check |
@@ -219,7 +221,7 @@ Everything lives in your browser's localStorage:
 | Key | Content |
 |---|---|
 | `opb_wiki_cache_v2` | `searches` + `translations` + `names` (data caches, expire via `cache_days` / 🗑 button) **and** `library` + `favorites` + `history` (user data, never auto-deleted) + `roll_history` (v6.2: last ~20 rolled pids, random mode) |
-| `opb_wiki_lang` | Persisted runtime language selection (deleted by "⚙ Follow config" in the card dropdown) |
+| `opb_wiki_lang` | Persisted runtime language selection (deleted by choosing "🌐 Auto" in the card dropdown) |
 | `opb_plantcard_state` | v6.2: roll state of the plant card PER card config (`opb_plantcard_state`, namespaced by config signature — two cards never overwrite each other) |
 
 No server, no API key, no telemetry. The only outbound calls are the standard
@@ -255,14 +257,16 @@ tests/test-v6-standalone.html
 
 Open it in any browser — it embeds the card code, stubs the Home Assistant
 API (`hass`, `callWS`, `callService`) and seeds the cache, then runs the full
-test suite into `<pre id="results">`. v6.2: **130/130 OK** — editor
+test suite into `<pre id="results">`. v6.2.1: **152/152 OK** — editor
 round-trip, focus stability, display-name language switching, common-names
 search, force translation, cache clearing, `initial_query` removal, plus
 v6.2: copy block + `execCommand` fallback, letter-weighting function, index
 cap, roll history, partial migration, partial-flow acceptance test (RU names
 + EN care → one click → fully RU, exactly one request), roll flow (daily/
-fixed/zero-hit fallback, namespaced state), language UX ("⚙ Follow config"),
-plant-card editor round-trip and the render-guard round-trip.
+fixed/zero-hit fallback, namespaced state), v6.2.1: language priority
+(dropdown choice > config/YAML > `auto` = system language via
+`navigator.language`), anti-flicker select sync, plant-card editor
+round-trip and the render-guard round-trip.
 
 ---
 
