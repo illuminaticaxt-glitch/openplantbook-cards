@@ -1,5 +1,5 @@
 /*
- * OpenPlantbook Wiki & Plant Cards für Home Assistant  (v6)
+ * OpenPlantbook Wiki & Plant Cards für Home Assistant  (v6.2)
  * =========================================================
  * Zwei Karten in einer Datei (Single-File-JS, KEINE Abhängigkeiten, KEIN Build-Step):
  *  1) custom:openplantbook-wiki-card   → Mini-Wiki mit Suchleiste, Ergebnisliste,
@@ -67,6 +67,62 @@
  * • initial_query ENTFERNT: keine vorbelegte Startsuche mehr. Bestehende
  *   YAML-Cards mit initial_query: das Feld wird stillschweigend ignoriert
  *   (kein Fehler, keine Suche) und verschwindet beim Speichern im Editor.
+ *
+ * ── NEU in v6.2 ────────────────────────────────────────────────────────
+ * • BUGFIX „Teilübersetzung bleibt hängen": LLM-Antworten, die NUR Namen
+ *   (common_names) lieferten, galten als „fertig" – Care-Texte blieben EN
+ *   (auch nach mehrfachem Übersetzen): translations[key] wurde nur bei
+ *   NICHT-leerem map gespeichert, names aber IMMER → Ergebnis galt als
+ *   fresh, opbEnsureNamesBackground übersprang, Render fiel auf care[k] (EN)
+ *   zurück. FIX:
+ *   – translations-Einträge können jetzt {ts,map,partial:true,missing:[…]}
+ *     sein (KEINE eigene Cache-Sektion – Flag am Eintrag; abwärtskompatibel:
+ *     ohne partial-Flag = komplett).
+ *   – UI: Care-Bereich zeigt „Übersetzung unvollständig (fehlt: …)".
+ *   – Übersetzen-Button UND ⟳-Force brechen einen Partial-Cache nicht weg,
+ *     sondern fordern NUR die fehlenden Care-Felder nach (Stufe 2 gezielt,
+ *     opbCompleteTranslation).
+ *   – opbEnsureNamesBackground überspringt bei names-frisch + translations
+ *     fehlend/teil nicht mehr still (Auto-Completion nur wenn translate_auto;
+ *     manueller Button immer).
+ *   – Migration erkennt alte Defekt-Einträge (names fresh, translations leer/
+ *     teil) und macht sie sichtbar/reparierbar (partial/missing).
+ *   – Cache-Keys der Übersetzung nutzen NUR die aufgelöste Sprache (nie
+ *     "auto") – sonst landete die Übersetzung unter pid|auto und wurde nie
+ *     wieder gefunden.
+ * • LANGWAHL-UX: Effektive Sprache sichtbar – Dropdown-Option „⚙ Config
+ *   folgen (XX)" (gespeicherte Wahl löschen → `language` aus Config/YAML
+ *   wirkt wieder), Auto-Option zeigt die Auflösung („🌐 Auto (DE)"), Titel +
+ *   Editor erklären die Priorität: gespeicherte Wahl > language (Config) >
+ *   auto > Systemsprache (→ en). Sonst unverändert.
+ * • KOPIER-BUTTON 📋 (grün, rechteckig, Kleinschrift – gleiche Designsprache
+ *   wie der Translate-Button, reines CSS): kopiert EINEN Plaintext-Block
+ *   (Anzeigename + botanisch, gewöhnliche Namen, Pflege mit Sprachangabe –
+ *   übersetzt wenn vorhanden sonst Original, Optimale Bedingungen min–max,
+ *   Bild als URL-Textzeile, Quelle + Datum + Sprache). Wiki-Detailansicht +
+ *   Modal. Insecure Context (HA auf http://192.168.x.x): navigator.clipboard-
+ *   Prüfung + Fallback verstecktes <textarea> + document.execCommand('copy').
+ *   Feedback ~2 s („✓ Kopiert"), Fehler sichtbar. Config: show_copy_button
+ *   (Default an). Keine API-Calls.
+ * • RANDOM-MODUS (plant-card, ALLES Opt-in, Default "fixed" = bisheriges
+ *   Verhalten): plant_mode fixed|daily|interval|every_load, interval_hours
+ *   (Default 24), min_roll_minutes (Default 10, every_load), auto_translate
+ *   (Default false – ACHTUNG: verbraucht LLM-Tokens), show_translate /
+ *   show_lang_selector / show_image_refresh (Default an). Algorithmus:
+ *   gewichteter Zufallsbuchstabe (data/letter-frequencies.json, GBIF-
+ *   Gattungsstatistik) → openplantbook.search → 0 Treffer: bis zu 3 weitere
+ *   Buchstaben → Eintrag wählen (len≤2: ohne History-Check; Index IMMER
+ *   < len) → History (letzte ~20 pids, frische bevorzugen) →
+ *   Bibliotheks-Upsert. Roll-Stand pro Karten-Config namespaced
+ *   (opb_plantcard_state); every_load rollt nur bei echtem (Neu-)Load
+ *   (Modul-Flag + min_roll_minutes-Abstand), nie bei hass-Ticks.
+ *   Hinweis: Integration cached 24 h, aber jede neue Art = neuer API-Call
+ *   → Rate-Limit beachten.
+ * • Editor zeigt pro Kartentyp nur dessen Optionen (Karten-Typ aus der
+ *   Config); plant-card bekommt einen visuellen Editor (getConfigElement).
+ * • Version 6.2.0 (OPB_VERSION + window.__openplantbookVersion), Test-
+ *   Harness erweitert (Copy/execCommand-Fallback, Gewichtung, Index-Cap,
+ *   History, partial-Migration, Roll-Flow, Sprach-UX, Render-Guard).
  *
  * ── NEU in v4 ──────────────────────────────────────────────────────────
  * • VISUELLER EDITOR: getConfigElement() mit Vanilla-JS-Formular (alle Optionen,
@@ -148,8 +204,8 @@
  *   füllt sich damit zuverlässig. Die Registrierung warnt jetzt deutlich, wenn
  *   ein ALTES Resource (v3/v4) denselben Kartennamen schon registriert hat –
  *   die häufigste Cache-/Versions-Ursache. Diagnose: Browser-Konsole muss
- *   "OpenPlantbook-Wiki-Cards v6.1 geladen" zeigen bzw.
- *   window.__openplantbookVersion === "6.1" (sonst altes Resource im Spiel →
+ *   "OpenPlantbook-Wiki-Cards v6.2.0 geladen" zeigen bzw.
+ *   window.__openplantbookVersion === "6.2.0" (sonst altes Resource im Spiel →
  *   Resource austauschen + Hardrefresh). AKTUELLE HA-Versionen ohne
  *   Unterstützung für Custom-Editoren zeigen weiterhin nur YAML – dann bleibt
  *   YAML der Weg (alle Optionen sind weiter oben dokumentiert).
@@ -242,15 +298,33 @@
  *   library_langs: [de, ru]              # Power-User: Namen/Übersetzung in weiteren Sprachen
  *   agent: conversation.gemma3fix        # Conversation-Agent für die KI-Übersetzung
  *   translate_auto: false                # Care-Texte automatisch übersetzen
+ *   show_copy_button: true               # NEU in v6.2: 📋 Kopieren-Button in
+ *                                        Detailansicht + Modal (Plaintext-Block).
+ *                                        Default: an
  *
- *   # Statische Pflanzenkarte (species = PFLICHT, exakt wie in den Suche-Ergebnissen)
+ *   # Pflanzenkarte (species = PFLICHT, exakt wie in den Suche-Ergebnissen)
  *   type: custom:openplantbook-plant-card
  *   species: monstera deliciosa
  *   title: Meine Monstera                # wird als Anzeigename-Default übernommen
+ *                                        # (im Random-Modus NICHT – der Titel
+ *                                        # gehört dann nicht zur gerollten Pflanze)
  *   image_height: 160
  *   language: auto
  *   agent: conversation.gemma3fix
- *   translate_auto: true
+ *   translate_auto: true                 # Modal beim Öffnen automatisch übersetzen
+ *
+ *   # NEU in v6.2 – Random-Modus (alles Opt-in; Default = bisheriges Verhalten):
+ *   plant_mode: fixed                    # fixed | daily | interval | every_load
+ *   interval_hours: 24                   # nur bei plant_mode: interval (Default 24)
+ *   min_roll_minutes: 10                 # nur bei every_load: Mindestabstand
+ *                                        # zweier Rolls (Default 10)
+ *   auto_translate: false                # nach jedem Roll Translation der UI-
+ *                                        # Sprache auslösen – ACHTUNG: verbraucht
+ *                                        # LLM-Tokens (Default false)
+ *   show_translate: true                 # 🤖 Übersetzen-Button im Info-Fenster
+ *   show_lang_selector: true             # Sprach-Dropdown auf der Karte
+ *   show_image_refresh: true             # ⟳-Knopf „Pflanzendaten aktualisieren"
+ *   show_copy_button: true               # 📋 Kopieren-Button im Info-Fenster
  *
  * Hinweis: Diese Datei ersetzt openplantbook-wiki-card-v3.js, -v4.js UND -v5.js
  * (GLEICHE Kartennamen!). Alte Resource in den Dashboard-Einstellungen
@@ -263,16 +337,23 @@
  *   { searches:{<query>:{ts,count,results}},                 ← Daten-Cache (cache_days)
  *     library:{<pid>:{ts,botanical,display,renamed,image,care,metrics,
  *                    common_names,partial,live_ts}},          ← Nutzer-Daten (nie gelöscht)
- *     translations:{"<pid>|<lang>":{ts,map}},                 ← Daten-Cache (cache_days)
+ *     translations:{"<pid>|<lang>":{ts,map,partial?,missing?}},← Daten-Cache (cache_days;
+ *                    partial:true + missing:[…] = Teilübersetzung, v6.2)
  *     names:{"<pid>|<lang>":{ts,names:[…]}},                  ← Daten-Cache (cache_days)
  *     favorites:{<pid>:{ts,name,image}},                      ← Nutzer-Daten (nie gelöscht)
- *     history:[{type:"query",value,ts},…] }                   ← Nutzer-Daten (nie gelöscht)
+ *     history:[{type:"query",value,ts},…],                    ← Nutzer-Daten (nie gelöscht)
+ *     roll_history:[pid,…] }                                  ← v6.2: letzte ~20 gerollte
+ *                    Pids (Random-Modus; frische werden bevorzugt) }
+ * Separater Key "opb_plantcard_state": {<config-sig>:{ts,day?,species,mode}} –
+ * Roll-Stand der plant-card PRO KARTEN-CONFIG (v6.2; zwei Karten überschreiben
+ * sich nicht).
  * Migration beim Laden: alte `plants`-Einträge ({ts,name,image}) → library-Snapshots
  * mit partial:true (fehlende Details holt ⟳ Aktualisieren nach); alte History-Einträge
- * mit type "plant" werden verworfen, Suchbegriffe bleiben.
+ * mit type "plant" werden verworfen, Suchbegriffe bleiben; v6.2: Teil-/Defekt-
+ * Übersetzungen werden erkannt und mit partial/missing markiert (s. o.).
  */
 
-const OPB_VERSION = "6.1"; // Diagnose-Marker (window.__openplantbookVersion)
+const OPB_VERSION = "6.2.0"; // Diagnose-Marker (window.__openplantbookVersion)
 const OPB_DOMAIN = "openplantbook";
 const OPB_SEARCH = "openplantbook.search_result";
 const OPB_CACHE_KEY = "opb_wiki_cache_v2";
@@ -390,6 +471,20 @@ const OPB_I18N = {
     ageToday: "heute",
     ageDays: (d) => d === 1 ? "vor 1 Tag" : "vor " + d + " Tagen",
     partialNote: "(unvollständiger Datensatz – ⟳ Aktualisieren holt die Details)",
+    // ── NEU in v6.2 ──
+    copy: "📋 Kopieren",
+    copied: "✓ Kopiert",
+    copyFail: "⚠ Kopieren fehlgeschlagen",
+    translatePartial: (f) => "Übersetzung unvollständig (fehlt: " + f.join(", ") + ")",
+    followConfig: "⚙ Config folgen",
+    langPriority: "Priorität: gespeicherte Wahl > language (Config) > Auto (Systemsprache)",
+    picking: "🎲 Zufallspflanze wird gewählt…",
+    plantRefresh: "Pflanzendaten aktualisieren",
+    optimal: "Optimale Bedingungen",
+    fetched: "abgerufen",
+    langWord: "Sprache",
+    imgWord: "Bild",
+    source: "Quelle",
   },
   ru: {
     placeholder: "Поиск растения… (напр. монстера)",
@@ -445,6 +540,20 @@ const OPB_I18N = {
     ageToday: "сегодня",
     ageDays: (d) => d === 1 ? "1 день назад" : d + " дн. назад",
     partialNote: "(неполные данные – ⟳ Обновить подгрузит детали)",
+    // ── НОВОЕ в v6.2 ──
+    copy: "📋 Копировать",
+    copied: "✓ Скопировано",
+    copyFail: "⚠ Не удалось скопировать",
+    translatePartial: (f) => "Перевод неполный (не хватает: " + f.join(", ") + ")",
+    followConfig: "⚙ Как в конфиге",
+    langPriority: "Приоритет: сохранённый выбор > language (конфиг) > Auto (язык системы)",
+    picking: "🎲 Выбираем случайное растение…",
+    plantRefresh: "Обновить данные растения",
+    optimal: "Оптимальные условия",
+    fetched: "загружено",
+    langWord: "Язык",
+    imgWord: "Изображение",
+    source: "Источник",
   },
   zh: {
     placeholder: "搜索植物…（例如：龟背竹）",
@@ -500,6 +609,20 @@ const OPB_I18N = {
     ageToday: "今天",
     ageDays: (d) => d + " 天前",
     partialNote: "（数据不完整 – ⟳ 更新可补充详情）",
+    // ── v6.2 新增 ──
+    copy: "📋 复制",
+    copied: "✓ 已复制",
+    copyFail: "⚠ 复制失败",
+    translatePartial: (f) => "翻译不完整（缺少：" + f.join(", ") + "）",
+    followConfig: "⚙ 跟随配置",
+    langPriority: "优先级：已保存的选择 > language（配置）> Auto（系统语言）",
+    picking: "🎲 正在选择随机植物…",
+    plantRefresh: "刷新植物数据",
+    optimal: "最佳条件",
+    fetched: "获取于",
+    langWord: "语言",
+    imgWord: "图片",
+    source: "来源",
   },
   en: {
     placeholder: "Search plant… (e.g. Monstera)",
@@ -555,6 +678,20 @@ const OPB_I18N = {
     ageToday: "today",
     ageDays: (d) => d === 1 ? "1 day ago" : d + " days ago",
     partialNote: "(incomplete record – ⟳ Update fetches the details)",
+    // ── NEW in v6.2 ──
+    copy: "📋 Copy",
+    copied: "✓ Copied",
+    copyFail: "⚠ Copy failed",
+    translatePartial: (f) => "Translation incomplete (missing: " + f.join(", ") + ")",
+    followConfig: "⚙ Follow config",
+    langPriority: "Priority: saved choice > language (config) > Auto (system language)",
+    picking: "🎲 Picking a random plant…",
+    plantRefresh: "Refresh plant data",
+    optimal: "Optimal conditions",
+    fetched: "fetched",
+    langWord: "Language",
+    imgWord: "Image",
+    source: "Source",
   },
   fr: {
     placeholder: "Rechercher une plante… (ex. Monstera)",
@@ -611,6 +748,20 @@ const OPB_I18N = {
     ageToday: "aujourd'hui",
     ageDays: (d) => d === 1 ? "il y a 1 jour" : "il y a " + d + " jours",
     partialNote: "(fiche incomplète – ⟳ Mise à jour récupère les détails)",
+    // ── NOUVEAU en v6.2 ──
+    copy: "📋 Copier",
+    copied: "✓ Copié",
+    copyFail: "⚠ Échec de la copie",
+    translatePartial: (f) => "Traduction incomplète (manquant : " + f.join(", ") + ")",
+    followConfig: "⚙ Suivre la config",
+    langPriority: "Priorité : choix enregistré > language (config) > Auto (langue système)",
+    picking: "🎲 Choix d'une plante au hasard…",
+    plantRefresh: "Actualiser les données de la plante",
+    optimal: "Conditions optimales",
+    fetched: "récupéré",
+    langWord: "Langue",
+    imgWord: "Image",
+    source: "Source",
   },
   es: {
     placeholder: "Buscar planta… (p. ej. Monstera)",
@@ -666,6 +817,20 @@ const OPB_I18N = {
     ageToday: "hoy",
     ageDays: (d) => d === 1 ? "hace 1 día" : "hace " + d + " días",
     partialNote: "(registro incompleto – ⟳ Actualizar trae los detalles)",
+    // ── NUEVO en v6.2 ──
+    copy: "📋 Copiar",
+    copied: "✓ Copiado",
+    copyFail: "⚠ Error al copiar",
+    translatePartial: (f) => "Traducción incompleta (falta: " + f.join(", ") + ")",
+    followConfig: "⚙ Seguir la config",
+    langPriority: "Prioridad: elección guardada > language (config) > Auto (idioma del sistema)",
+    picking: "🎲 Eligiendo una planta al azar…",
+    plantRefresh: "Actualizar datos de la planta",
+    optimal: "Condiciones óptimas",
+    fetched: "obtenido",
+    langWord: "Idioma",
+    imgWord: "Imagen",
+    source: "Fuente",
   },
   pt: {
     placeholder: "Pesquisar planta… (ex.: Monstera)",
@@ -721,6 +886,20 @@ const OPB_I18N = {
     ageToday: "hoje",
     ageDays: (d) => d === 1 ? "há 1 dia" : "há " + d + " dias",
     partialNote: "(registro incompleto – ⟳ Atualizar traz os detalhes)",
+    // ── NOVO no v6.2 ──
+    copy: "📋 Copiar",
+    copied: "✓ Copiado",
+    copyFail: "⚠ Falha ao copiar",
+    translatePartial: (f) => "Tradução incompleta (faltando: " + f.join(", ") + ")",
+    followConfig: "⚙ Seguir a config",
+    langPriority: "Prioridade: escolha salva > language (config) > Auto (idioma do sistema)",
+    picking: "🎲 Escolhendo uma planta aleatória…",
+    plantRefresh: "Atualizar dados da planta",
+    optimal: "Condições ideais",
+    fetched: "obtido",
+    langWord: "Idioma",
+    imgWord: "Imagem",
+    source: "Fonte",
   },
 };/* Sprach-Auflösung: auto → bekannte Sprache der HA-Instanz → en */
 function opbResolveLang(hass, langCfg) {
@@ -737,22 +916,63 @@ function opbGetT(hass, langCfg) {
 }
 
 /* Persistierte Laufzeit-Sprachwahl (Dropdown in der Karte).
-   Config `language` ist nur der DEFAULT – die gespeicherte Auswahl gewinnt. */
+   Config `language` ist nur der DEFAULT – die gespeicherte Auswahl gewinnt.
+   v6.2: Die effektive Sprache ist IMMER sichtbar. Priorität (dokumentiert in
+   README + Editor):
+     1) gespeicherte Wahl (localStorage opb_wiki_lang, Laufzeit-Dropdown)
+     2) language aus der Config (YAML/Editor)
+     3) "auto" → Systemsprache der HA-Instanz (→ en als Notnagel)
+   Dropdown-Option "⚙ Config folgen (XX)" löscht die gespeicherte Wahl
+   (opbClearSavedLang), damit (2) wieder wirkt; "🌐 Auto (XX)" zeigt die
+   Auflösung von auto. */
 function opbSavedLang() {
   try { return localStorage.getItem(OPB_LANG_KEY); } catch (e) { return null; }
 }
 function opbSaveLang(l) {
   try { localStorage.setItem(OPB_LANG_KEY, l); } catch (e) {}
 }
+/* v6.2: "Config folgen" – gespeicherte Laufzeit-Wahl löschen */
+function opbClearSavedLang() {
+  try { localStorage.removeItem(OPB_LANG_KEY); } catch (e) {}
+}
 function opbEffectiveLang(cfg) {
   const saved = opbSavedLang();
   const l = String(saved || (cfg && cfg.language) || "auto").toLowerCase();
   return OPB_LANGS.indexOf(l) >= 0 ? l : "auto";
 }
-function opbLangLabel(l) {
-  if (l === "auto") return "🌐 Auto";
+/* v6.2: nur gültige Sprach-Codes (Dropdown-Select-Zustand) */
+function opbSavedLangValid() {
+  const l = String(opbSavedLang() || "").toLowerCase();
+  return OPB_LANGS.indexOf(l) >= 0 ? l : null;
+}
+/* v6.2: Label mit aufgelöster Sprache ("🌐 Auto (DE)") – hass ist optional,
+   damit auch der Editor ohne hass-Property sauber rendert */
+function opbLangLabel(l, hass) {
+  if (l === "auto") {
+    const r = hass ? opbResolveLang(hass, "auto") : null;
+    return "🌐 Auto" + (r ? " (" + r.toUpperCase() + ")" : "");
+  }
   if (l === "zh") return "中文";
   return l.toUpperCase();
+}
+
+/* v6.2: Options-Markup für ALLE Sprach-Dropdowns (Wiki-Karte UND plant-card –
+   keine Doppel-Logik). Erste Option "⚙ Config folgen (XX)" löscht die
+   gespeicherte Laufzeit-Wahl, damit `language` (Config/YAML) wieder wirkt;
+   sie ist markiert, solange KEINE gültige Wahl gespeichert ist. XX = die
+   aktuelle Auflösung von cfg.language (macht die Priorität sichtbar). */
+function opbLangSelectHtml(hass, cfg) {
+  const t = OPB_I18N[opbResolveLang(hass, opbEffectiveLang(cfg))];
+  const saved = opbSavedLangValid();
+  const cfgLang = opbResolveLang(hass, String((cfg && cfg.language) || "auto"));
+  let html = '<option value="__config__"' + (!saved ? " selected" : "") + ' title="'
+    + opbEsc(t.langPriority) + '">'
+    + opbEsc(t.followConfig + " (" + cfgLang.toUpperCase() + ")") + "</option>";
+  OPB_LANGS.forEach((l) => {
+    html += '<option value="' + l + '"' + (saved === l ? " selected" : "") + ">"
+      + opbEsc(opbLangLabel(l, hass)) + "</option>";
+  });
+  return html;
 }
 
 /* ═══════════════════ Cache (localStorage) + Migration v3→v4 ═══════════════════ */
@@ -761,7 +981,9 @@ function opbLangLabel(l) {
    - alte `plants`-Einträge ({ts,name,image}) → `library` als unvollständiger
      Snapshot (partial:true, ohne Messwerte/Care; ⟳ Aktualisiert das nach)
    - alte History-Einträge mit type "plant" werden verworfen (v4-History
-     enthält NUR Suchbegriffe), Suchbegriffe bleiben erhalten. */
+     enthält NUR Suchbegriffe), Suchbegriffe bleiben erhalten.
+   - v6.2: translations/names-Teil-Einträge erkennen + reparieren
+     (opbMigrateTranslations, s. dort). */
 function opbMigrate(cache) {
   // plants → library
   if (cache.plants && typeof cache.plants === "object" && !cache.library) {
@@ -797,6 +1019,64 @@ function opbMigrate(cache) {
   if (Array.isArray(cache.history)) {
     cache.history = cache.history.filter(
       (h) => h && typeof h.value === "string" && h.type !== "plant");
+  }
+  // v6.2: Teil-/Defekt-Übersetzungen erkennen und reparieren
+  opbMigrateTranslations(cache);
+}
+
+/* v6.2: Migration der translations/names-Sektionen (idempotent, bei JEDEM
+   opbCacheLoad). Hintergrund – der „Teilübersetzung"-Bug: LLM-Antworten, die
+   nur common_names lieferten, hinterließen einen names-Cache-Eintrag aber
+   KEINE translations → UI zeigte übersetzte Namen + Original-Care-Texte, und
+   der Background-Job übersprang (names frisch). Drei Schritte:
+   (1) Teil-Einträge markieren: map deckt nicht alle Care-Felder des
+       Bibliotheks-Snapshots ab → partial:true + missing:[…] (erst dadurch
+       zeigen UI-Hinweis und gezielter Nach-Forder-Knopf).
+   (2) Legacy-Müll verwerfen: leere map ohne partial-Flag (entstand nie
+       bewusst – neue leere Partial-Einträge tragen IMMER partial:true).
+   (3) Defektzustand sichtbar machen: names-Eintrag vorhanden, translations
+       fehlt → Partial-Eintrag (map:{}, partial:true, missing:[alle Care-
+       Felder des Snapshots]) anlegen. Ohne Care-Felder im Snapshot bleibt
+       unverändert (nichts reparierbar, nichts erfunden). Bestehende
+       translations-Einträge werden NIE überschrieben. */
+function opbMigrateTranslations(cache) {
+  const lib = (cache.library && typeof cache.library === "object") ? cache.library : {};
+  const careFieldsOf = (pid) => {
+    const care = (lib[pid] && lib[pid].care) || null;
+    if (!care) return [];
+    return OPB_CARE_FIELDS.filter((k) => {
+      const v = care[k];
+      return v !== undefined && v !== null && typeof v !== "object" && String(v).trim();
+    });
+  };
+  if (cache.translations && typeof cache.translations === "object") {
+    Object.keys(cache.translations).forEach((key) => {
+      const e = cache.translations[key];
+      if (!e || typeof e !== "object") { delete cache.translations[key]; return; }
+      const map = (e.map && typeof e.map === "object") ? e.map : {};
+      if (!Object.keys(map).length && e.partial !== true) {
+        delete cache.translations[key]; // (2) Legacy-Müll
+        return;
+      }
+      const expected = careFieldsOf(String(key).split("|")[0]);
+      if (!expected.length) return; // (1) ohne Snapshot-Care nicht reparierbar
+      const missing = expected.filter((k) => !(typeof map[k] === "string" && String(map[k]).trim()));
+      if (missing.length) { e.partial = true; e.missing = missing; }
+      else { delete e.partial; delete e.missing; }
+    });
+  }
+  if (cache.names && typeof cache.names === "object") {
+    cache.translations = cache.translations || {};
+    Object.keys(cache.names).forEach((key) => {
+      if (cache.translations[key]) return; // bestehende Einträge bleiben
+      const expected = careFieldsOf(String(key).split("|")[0]);
+      if (!expected.length) return;
+      const n = cache.names[key] || {};
+      cache.translations[key] = {
+        ts: (typeof n.ts === "number" ? n.ts : Date.now()),
+        map: {}, partial: true, missing: expected,
+      };
+    });
   }
 }
 
@@ -1118,13 +1398,37 @@ function opbParseJsonLoose(txt) {
  * der Nutzer serverseitig. */
 
 /* Kontext für beide Stufen: Care-Texte, Ziel­sprache, botanischer Name */
+/* v6.2: Care-Quelltexte – bevorzugt die Live-Entität, sonst der
+   Bibliotheks-Snapshot. Grund: Detailansicht/Modal können auch OHNE Entität
+   rendern (Snapshot-Fallback); ohne Fallback wären Prompts/Übersetzung in
+   dem Fall leer. Nutzt opbStoreTranslation-`expected` UND die Prompts. */
+function opbCareSourceTexts(hass, pid) {
+  const st = hass && hass.states[opbEntityId(pid)];
+  const a = (st && st.attributes) || null;
+  let texts = opbCareTexts(a);
+  if (!Object.keys(texts).length) {
+    const lib = opbLibraryGet(pid);
+    if (lib && lib.care && typeof lib.care === "object") {
+      texts = {};
+      OPB_CARE_FIELDS.forEach((k) => {
+        const v = lib.care[k];
+        if (v !== undefined && v !== null && typeof v !== "object" && String(v).trim()) {
+          texts[k] = String(v).trim();
+        }
+      });
+    }
+  }
+  return texts;
+}
+
 function opbTranslateContext(hass, pid, lang) {
   const st = hass.states[opbEntityId(pid)];
   const a = (st && st.attributes) || null;
+  const lib = opbLibraryGet(pid) || null;
   return {
-    texts: opbCareTexts(a),
+    texts: opbCareSourceTexts(hass, pid), // v6.2: Live ODER Snapshot-Fallback
     target: OPB_LANG_NAMES[lang] || lang,
-    botanical: (a && (a.display_pid || a.name)) || pid,
+    botanical: (a && (a.display_pid || a.name)) || (lib && lib.botanical) || pid,
   };
 }
 
@@ -1280,10 +1584,20 @@ async function opbTranslateCare(hass, pid, lang, opts) {
 /* STUFE 2 (Toleranz): einfaches Zeilen-Format "feldname: übersetzter Text",
    das auch 270M-Klasse-Modelle erreichen. Läuft NUR, wenn Stufe 1 scheiterte,
    und kostet genau einen zusätzlichen Request. */
-async function opbTranslateCareLines(hass, pid, lang, opts) {
+async function opbTranslateCareLines(hass, pid, lang, opts, onlyFields) {
   const ctx = opbTranslateContext(hass, pid, lang);
-  const fieldRows = OPB_CARE_FIELDS.map((k) => k + ": …").join("\n");
+  // v6.2: onlyFields = gezielter Nach-Forder-Knopf für Teil-Übersetzungen
+  // (nur die fehlenden Care-Felder erfragen; vorhandene bleiben erhalten –
+  // "statt alles zu verwerfen"). Ohne Angabe: alle Felder (bisheriges Ver-
+  // halten von Stufe 2).
+  let fields = OPB_CARE_FIELDS.slice();
+  if (Array.isArray(onlyFields) && onlyFields.length) {
+    fields = onlyFields.filter((k) => OPB_CARE_FIELDS.indexOf(k) >= 0);
+  }
+  if (!fields.length) fields = OPB_CARE_FIELDS.slice();
+  const fieldRows = fields.map((k) => k + ": …").join("\n");
   const originals = Object.keys(ctx.texts)
+    .filter((k) => fields.indexOf(k) >= 0)
     .map((k) => k + ": " + ctx.texts[k]).join("\n");
   const prompt =
     "Translate the plant care notes of \"" + ctx.botanical + "\" to " + ctx.target + ".\n" +
@@ -1329,14 +1643,35 @@ async function opbTranslateCareTolerant(hass, pid, lang, opts) {
 /* Übersetzungs- + Namen-Ergebnis persistieren. translations und names sind
    EIGENE Cache-Sektionen – jede Sprache SEPARAT ("pid|lang"), überschreibt
    nie eine andere Sprache. common_names ernähren die Lokal-Suche und den
-   Anzeigename-Default, solange der Nutzer nicht umbenannt hat. */
-function opbStoreTranslation(pid, lang, result) {
+   Anzeigename-Default, solange der Nutzer nicht umbenannt hat.
+   v6.2 – complete vs. partial: `expected` (vom Aufrufer übergebene Liste der
+   Care-Felder, die übersetzbar sind) entscheidet:
+   • map deckt alle expected ab   → kompletter Eintrag {ts,map}
+   • map deckt (noch) nicht ab    → {ts,map,partial:true,missing:[…]} – die
+     UI zeigt „Übersetzung unvollständig (fehlt: …)" und der Button fordert
+     NUR die fehlenden Felder nach (Stufe 2 gezielt, opbCompleteTranslation),
+     statt alles zu verwerfen. Auch reine Namen-Antworten (leere map) werden
+     so als Partial-Eintrag sichtbar – der bisherige Hauptbug ("nur Namen"
+     galt als fertig) kann sich so nie wieder einschleichen.
+   Bewusst KEINE eigene Cache-Sektion: Prune, Migration und Cache-Treffer
+   arbeiten weiterhin pro Sektion; der Flag sitzt am Eintrag und ist
+   abwärtskompatibel (Einträge ohne partial-Flag = komplett). */
+function opbStoreTranslation(pid, lang, result, expected) {
   const cache = opbCacheLoad();
   const key = pid + "|" + lang;
   const now = Date.now();
-  if (result.map && Object.keys(result.map).length) {
+  result = result || {};
+  const map = (result.map && typeof result.map === "object") ? result.map : {};
+  const hasMap = Object.keys(map).length > 0;
+  const exp = Array.isArray(expected)
+    ? expected.filter((k) => OPB_CARE_FIELDS.indexOf(k) >= 0)
+    : [];
+  const missing = exp.filter((k) => !(typeof map[k] === "string" && String(map[k]).trim()));
+  if (hasMap || exp.length) {
     cache.translations = cache.translations || {};
-    cache.translations[key] = { ts: now, map: result.map };
+    const entry = { ts: now, map: map };
+    if (exp.length && missing.length) { entry.partial = true; entry.missing = missing; }
+    cache.translations[key] = entry;
   }
   if (result.names && result.names.length) {
     cache.names = cache.names || {};
@@ -1365,17 +1700,77 @@ function opbStoreTranslation(pid, lang, result) {
   opbCacheSave(cache);
 }
 
-/* Hintergrund-Job: common_names (+ Übersetzung) für eine Pflanze erzeugen,
-   falls für die Zielsprache noch kein frischer names-Eintrag existiert.
+/* v6.2: GEZIELTER NACH-FORDER-LAUF (Stufe 2): fehlende Care-Felder einer
+   TEIL-Übersetzung nachfragen – vorhandene Fields bleiben erhalten
+   ("statt alles zu verwerfen"). common_names aus der Antwort wandern normal
+   in den names-Cache + Bibliothek. Gibt {map, names, missing} zurück, wobei
+   missing die (nunmehr verbleibenden) Lücken ist. Ohne Lücken wird GAR
+   NICHTS gerollt (kein Request). */
+async function opbCompleteTranslation(hass, pid, lang, opts) {
+  const cache = opbCacheLoad();
+  const key = pid + "|" + lang;
+  const hit = (cache.translations || {})[key] || null;
+  const baseMap = (hit && hit.map && typeof hit.map === "object") ? hit.map : {};
+  const texts = opbCareSourceTexts(hass, pid);
+  const expected = Object.keys(texts);
+  const missing = expected.filter((k) =>
+    !(typeof baseMap[k] === "string" && String(baseMap[k]).trim()));
+  if (!missing.length) {
+    // Nichts fehlt → (bereits) komplett; kein Request nötig
+    return { map: baseMap, names: [], missing: [] };
+  }
+  const r = await opbTranslateCareLines(hass, pid, lang, opts, missing);
+  const map = Object.assign({}, baseMap);
+  OPB_CARE_FIELDS.forEach((k) => {
+    if (missing.indexOf(k) >= 0 && typeof r.map[k] === "string" && r.map[k].trim()) {
+      map[k] = r.map[k];
+    }
+  });
+  const names = Array.isArray(r.names) ? r.names : [];
+  opbStoreTranslation(pid, lang, { map: map, names: names }, expected);
+  const stillMissing = expected.filter((k) =>
+    !(typeof map[k] === "string" && String(map[k]).trim()));
+  return { map: map, names: names, missing: stillMissing };
+}
+
+/* Hintergrund-Job: common_names (+ Übersetzung) für eine Pflanze erzeugen.
    FEUERT & VERGISST (kein UI-Blocking); Fehler sind harmlos (nur ein Log),
-   da die Originaldaten weiter funktionieren (Übersetzung ist Opt-in). */
+   da die Originaldaten weiter funktionieren (Übersetzung ist Opt-in).
+   v6.2 – NICHT mehr still überspringen, wenn names zwar frisch sind, die
+   Care-Übersetzung fehlt/teil ist (der Teilübersetzungs-Bug):
+   • names frisch + translations komplett  → fertig, überspringen
+   • names frisch + translations fehlend/teil:
+       translate_auto an  → Auto-Completion (gezielt, wenn Partial-Eintrag da)
+       translate_auto aus → Konsolen-Hinweis; manuell holt 🤖 Übersetzen die
+       fehlenden Felder IMMER gezielt nach
+   • names nicht frisch (oder Übersetzung alt) → voller Durchlauf wie bisher */
 function opbEnsureNamesBackground(hass, pid, lang, config) {
   const cache = opbCacheLoad();
   const key = pid + "|" + lang;
-  const hit = (cache.names || {})[key];
-  if (hit && opbCacheFresh(hit, opbCacheDays(config))) return; // schon vorhanden
+  const days = opbCacheDays(config);
+  const namesHit = (cache.names || {})[key];
+  const namesFresh = !!(namesHit && opbCacheFresh(namesHit, days));
+  const trHit = (cache.translations || {})[key];
+  const trFresh = !!(trHit && opbCacheFresh(trHit, days));
+  const trComplete = !!(trFresh && trHit && trHit.partial !== true);
+  if (namesFresh && trComplete) return; // wirklich fertig
+  if (namesFresh && !trComplete) {
+    if (!(config && config.translate_auto)) {
+      console.info("[openplantbook] Für " + key + " fehlen Care-Übersetzungen – "
+        + "🤖 Übersetzen holt sie gezielt nach (Auto-Completion nur mit translate_auto).");
+      return;
+    }
+    opbCompleteTranslation(hass, pid, lang, { agent: config && config.agent })
+      .catch((e) => {
+        console.info("[openplantbook] Care-Completion (Hintergrund) für " + key
+          + " fehlgeschlagen:", e && e.message);
+      });
+    return;
+  }
+  // names nicht frisch (oder Übersetzung alt) → voller Durchlauf wie bisher
+  const expected = Object.keys(opbCareSourceTexts(hass, pid));
   opbTranslateCareTolerant(hass, pid, lang, { agent: config && config.agent }) // zweistufig (v5)
-    .then((r) => { opbStoreTranslation(pid, lang, r); })
+    .then((r) => { opbStoreTranslation(pid, lang, r, expected); })
     .catch((e) => {
       // Nie stillschweigend im UI – hier genügt ein Konsolen-Log, da die
       // Originaldaten weiter funktionieren
@@ -1407,6 +1802,16 @@ const OPB_CSS = `
     font-weight: bold; line-height: 1; vertical-align: middle; }
   .opb-tr-busy { font-size: .8em; opacity: .7; margin-left: 8px; font-style: italic; }
   .opb-tr-fail { font-size: .85em; color: #e67e22; margin: 4px 0; }
+  /* v6.2: Hinweis bei TEIL-Übersetzung (fehlende Care-Felder) */
+  .opb-tr-partial { font-size: .85em; color: #e67e22; margin: 4px 0; }
+  /* v6.2: Kopieren-Button – grün, rechteckig, Kleinschrift (gleiche
+     Designsprache wie .opb-tr-btn, reines CSS ohne Icon-Dateien) */
+  .opb-copy-btn { border: 1px solid rgba(76,175,80,.55); border-radius: 6px;
+    background: transparent; color: #4caf50; font-size: .8em; padding: 2px 8px;
+    cursor: pointer; margin-left: 8px; }
+  .opb-copy-btn:hover { border-color: #4caf50; background: rgba(76,175,80,.12); }
+  .opb-copy-btn.ok { border-color: #4caf50; background: rgba(76,175,80,.2); }
+  .opb-copy-btn.err { border-color: #e67e22; color: #e67e22; }
 `;
 
 if (!document.getElementById("opb-styles")) {
@@ -1439,23 +1844,16 @@ function opbFavBtn(pid, name, image, faved) {
     + ' title="' + (faved ? "★" : "☆") + '">' + (faved ? "❤️" : "🤍") + '</button>';
 }
 
-/* ---------- Detail-HTML (Bild + Werte + Pflege + Übersetzen) ----------
-   opts: { translations, translating, error, onTranslate }
-   snapshot: optionaler Bibliotheks-Snapshot – wird gerendert, wenn die
-   HA-Entität fehlt/unknown ist (Snapshot ist die Wahrheit der Bibliothek;
-   Live-Daten haben Vorrang, wenn die Entität existiert). */
-function opbDetailHtml(hass, species, lang, opts, snapshot) {
-  opts = opts || {};
-  const t = OPB_I18N[opbResolveLang(hass, lang)];
+/* ---------- Daten-Auflösung für Detailansicht UND Kopier-Block ----------
+   v6.2: gemeinsame Helper – die Kopie nutzt EXAKT dieselbe Priorität wie
+   das Rendering (Live-Entität vor Bibliotheks-Snapshot), damit beide nie
+   auseinanderlaufen. */
+function opbResolvePlantView(hass, species, snapshot) {
+  if (snapshot === undefined) snapshot = opbLibraryGet(species);
   const st = hass.states[opbEntityId(species)];
   const a = (st && st.attributes) || null;
-  // Live-Daten nur werten, wenn die Entität echte Inhalte liefert
   const hasLive = !!(a && (a.name || a.display_pid
     || OPB_CARE_FIELDS.some((k) => typeof a[k] === "string" && a[k].trim())));
-  if (!hasLive && !snapshot) {
-    opbFetch(hass, species); // Daten anstoßen, dann beim nächsten hass-Update rendern
-    return '<div class="opb-loading">' + opbEsc(t.loadingFor(species)) + '</div>';
-  }
   const care = {}, metrics = {};
   let image = null, botanical = species;
   if (hasLive) {
@@ -1472,26 +1870,174 @@ function opbDetailHtml(hass, species, lang, opts, snapshot) {
     // Lücken (z. B. Care-Felder, die die Entität gerade nicht liefert)
     // mit dem Snapshot auffüllen
     if (!Object.keys(care).length && snapshot && snapshot.care) Object.assign(care, snapshot.care);
-  } else {
+  } else if (snapshot) {
     // Snapshot-Fallback (Entität fehlt/unknown): alles aus dem Bibliotheks-Eintrag
-    botanical = (snapshot && snapshot.botanical) || species;
-    image = (snapshot && snapshot.image) || null;
-    if (snapshot) {
-      Object.assign(care, snapshot.care || {});
-      Object.assign(metrics, snapshot.metrics || {});
-    }
+    botanical = snapshot.botanical || species;
+    image = snapshot.image || null;
+    Object.assign(care, snapshot.care || {});
+    Object.assign(metrics, snapshot.metrics || {});
   }
-  // v6: Anzeigename folgt der UI-SPRACHE (dynamisch zur Render-Zeit):
-  // renamed:true → Nutzer-Wahl heilig; sonst names-Cache der AKTUELLEN
-  // Sprache; sonst e.display; sonst botanisch.
+  return { care: care, metrics: metrics, image: image, botanical: botanical, hasLive: hasLive };
+}
+
+/* Anzeigename zur Render-Zeit (Logik wie v6, hier nur ausgegliedert, damit
+   Detailansicht UND Kopier-Block dieselben Regeln nutzen):
+   renamed:true → Nutzer-Wahl heilig; sonst names-Cache der UI-Sprache;
+   sonst e.display; sonst botanisch. */
+function opbDisplayNameFor(hass, species, lang, snapshot, botanical) {
   const langR = opbResolveLang(hass, lang);
   const namesHit = (opbCacheLoad().names || {})[species + "|" + langR];
   const cachedNames = (namesHit && namesHit.names) || [];
-  let displayName;
-  if (snapshot && snapshot.renamed && snapshot.display) displayName = snapshot.display;
-  else if (cachedNames.length) displayName = cachedNames[0];
-  else if (snapshot && snapshot.display) displayName = snapshot.display;
-  else displayName = botanical;
+  if (snapshot && snapshot.renamed && snapshot.display) return snapshot.display;
+  if (cachedNames.length) return cachedNames[0];
+  if (snapshot && snapshot.display) return snapshot.display;
+  return botanical || species;
+}
+
+/* v6.2: PLAINTEXT-BLOCK für den Kopier-Button (UTF-8, pastebar in jeden
+   Texteditor/Notiz-Chat). Pflege-Texte werden übersetzt, wenn vorhanden,
+   sonst im Original gelassen; das Bild steht NUR als URL-Textzeile im Block
+   (kein Binär-Clipboard – Secure-Context-Problem). Labels + Sprache folgen
+   der UI-Sprache; KEINE API-Calls (liest nur Cache/Entitäts-States). */
+function opbBuildPlantText(hass, species, lang, trMap) {
+  const langR = opbResolveLang(hass, lang);
+  const t = OPB_I18N[langR];
+  const snapshot = opbLibraryGet(species) || null;
+  const view = opbResolvePlantView(hass, species, snapshot);
+  const displayName = opbDisplayNameFor(hass, species, lang, snapshot, view.botanical);
+  const lines = [];
+  lines.push("🌿 " + displayName + " (" + view.botanical + ")");
+  // Gewöhnliche Namen (names-Cache der Sprache, sonst Snapshot)
+  const namesHit = (opbCacheLoad().names || {})[species + "|" + langR];
+  let names = (namesHit && namesHit.names) || [];
+  if (!names.length && snapshot) names = snapshot.common_names || [];
+  if (names.length) lines.push(t.commonNames + ": " + names.join(", "));
+  // Pflege (Sprache: XX) – je Care-Feld übersetzt, wenn vorhanden, sonst Original
+  const careFields = OPB_CARE_FIELDS.filter((k) => view.care[k]);
+  if (careFields.length) {
+    lines.push(t.care + " (" + t.langWord + ": " + langR.toUpperCase() + "):");
+    careFields.forEach((k) => {
+      const label = t.careLabels[k] || k;
+      const txt = (trMap && trMap[k]) || view.care[k];
+      lines.push("- " + label + ": " + String(txt).trim());
+    });
+  }
+  // Optimale Bedingungen – je Messwert min–max mit Einheit
+  const metricLines = [];
+  const mrow = (label, minK, maxK, unit) => {
+    const mn = view.metrics[minK], mx = view.metrics[maxK];
+    if (mn !== undefined && mn !== null && mx !== undefined && mx !== null) {
+      metricLines.push("- " + label + ": " + mn + "–" + mx + " " + unit);
+    }
+  };
+  mrow(t.labels.soil_moist, "min_soil_moist", "max_soil_moist", "%");
+  mrow(t.labels.soil_ec, "min_soil_ec", "max_soil_ec", "µS/cm");
+  mrow(t.labels.temp, "min_temp", "max_temp", "°C");
+  mrow(t.labels.env_humid, "min_env_humid", "max_env_humid", "%");
+  mrow(t.labels.light, "min_light_lux", "max_light_lux", "lx");
+  if (metricLines.length) {
+    lines.push(t.optimal + ":");
+    lines.push.apply(lines, metricLines);
+  }
+  if (view.image) lines.push(t.imgWord + ": " + view.image);
+  const d = new Date();
+  const iso = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")
+    + "-" + String(d.getDate()).padStart(2, "0");
+  lines.push(t.source + ": OpenPlantbook (open.plantbook.io), " + t.fetched + " " + iso
+    + ", " + t.langWord + " " + langR.toUpperCase());
+  return lines.join("\n");
+}
+
+/* v6.2: Clipboard – HA läuft oft auf http://192.168.x.x = INSECURE CONTEXT
+   → navigator.clipboard fehlt dann (oder writeText wirft). Deshalb:
+   1) moderner Weg NUR in Secure Contexts, 2) Fallback = verstecktes
+   <textarea> + document.execCommand('copy'). Gibt true/false zurück – der
+   Aufrufer zeigt das Ergebnis IMMER sichtbar (~2 s), nie stillschweigend. */
+async function opbCopyToClipboard(text) {
+  try {
+    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) {
+    console.info("[openplantbook] navigator.clipboard nicht verfügbar – Fallback:",
+      e && e.message);
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = String(text);
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "0";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    if (ta.setSelectionRange) ta.setSelectionRange(0, ta.value.length);
+    const okk = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return !!okk;
+  } catch (e) {
+    console.warn("[openplantbook] Copy-Fallback (execCommand) fehlgeschlagen:", e);
+    return false;
+  }
+}
+
+/* v6.2: Kopier-Button verdrahten: Feedback ~2 s ("✓ Kopiert" bzw. sichtbarer
+   Fehler), danach Original-Label zurück. getText() liefert den Plaintext-
+   Block (leer/wirft → Fehlerpfad, nie stillschweigend). */
+function opbBindCopyButton(btn, getText, t) {
+  if (!btn) return;
+  const original = btn.textContent;
+  let timer = null;
+  btn.onclick = async () => {
+    clearTimeout(timer);
+    let text = "";
+    try { text = getText(); } catch (e) { text = ""; }
+    const okk = text ? await opbCopyToClipboard(text) : false;
+    btn.textContent = okk ? t.copied : t.copyFail;
+    btn.classList.toggle("ok", okk);
+    btn.classList.toggle("err", !okk);
+    if (!okk) {
+      console.warn("[openplantbook] Kopieren fehlgeschlagen – Clipboard nicht "
+        + "verfügbar (Insecure Context? Fallback ebenfalls fehlgeschlagen)");
+    }
+    timer = setTimeout(() => {
+      btn.textContent = original;
+      btn.classList.remove("ok");
+      btn.classList.remove("err");
+    }, 2000);
+  };
+}
+
+/* ---------- Detail-HTML (Bild + Werte + Pflege + Übersetzen + Kopieren) ----------
+   opts: { translations, translating, error, onTranslate, force, partialMissing,
+           showTranslate, showCopy, onCopy }
+   snapshot: optionaler Bibliotheks-Snapshot – wird gerendert, wenn die
+   HA-Entität fehlt/unknown ist (Snapshot ist die Wahrheit der Bibliothek;
+   Live-Daten haben Vorrang, wenn die Entität existiert). */
+function opbDetailHtml(hass, species, lang, opts, snapshot) {
+  opts = opts || {};
+  const t = OPB_I18N[opbResolveLang(hass, lang)];
+  const st = hass.states[opbEntityId(species)];
+  const a = (st && st.attributes) || null;
+  // Live-Daten nur werten, wenn die Entität echte Inhalte liefert
+  const hasLive = !!(a && (a.name || a.display_pid
+    || OPB_CARE_FIELDS.some((k) => typeof a[k] === "string" && a[k].trim())));
+  if (!hasLive && !snapshot) {
+    opbFetch(hass, species); // Daten anstoßen, dann beim nächsten hass-Update rendern
+    return '<div class="opb-loading">' + opbEsc(t.loadingFor(species)) + '</div>';
+  }
+  // v6.2: Daten-Auflösung geteilt mit dem Kopier-Block (opbResolvePlantView)
+  const view = opbResolvePlantView(hass, species, snapshot);
+  const care = view.care;
+  const metrics = view.metrics;
+  const image = view.image;
+  const botanical = view.botanical;
+  // v6: Anzeigename folgt der UI-SPRACHE (dynamisch zur Render-Zeit)
+  const langR = opbResolveLang(hass, lang);
+  const displayName = opbDisplayNameFor(hass, species, lang, snapshot, botanical);
   let html = "";
   if (image) {
     html += '<img class="opb-img" src="' + opbEsc(encodeURI(image)) + '" alt="' + opbEsc(displayName) + '">';
@@ -1517,6 +2063,8 @@ function opbDetailHtml(hass, species, lang, opts, snapshot) {
     html += '<table class="opb-table"><tr><th></th><th>' + opbEsc(t.min) + '</th><th></th><th>' + opbEsc(t.max) + '</th><th></th></tr>' + rows + '</table>';
   }
   // Gebräuchliche Namen (common_names) anzeigen, wenn vorhanden
+  const namesHit = (opbCacheLoad().names || {})[species + "|" + langR];
+  const cachedNames = (namesHit && namesHit.names) || [];
   const names = cachedNames.length
     ? cachedNames
     : ((snapshot && snapshot.common_names) || []);
@@ -1532,11 +2080,14 @@ function opbDetailHtml(hass, species, lang, opts, snapshot) {
       return '<div class="opb-care"><b>' + opbEsc(label) + ':</b> ' + opbEsc(txt) + '</div>';
     })
     .join("");
-  if (careHtml || opts.onTranslate || opts.translating) {
+  // v6.2: showTranslate/showCopy aus der Karten-Config (Default: an)
+  const showTranslate = opts.showTranslate !== false;
+  const showCopy = opts.showCopy !== false;
+  if (careHtml || opts.onTranslate || opts.translating || opts.onCopy) {
     html += '<div class="opb-care-title">' + opbEsc(t.care);
     if (opts.translating) {
       html += ' <span class="opb-tr-busy">⏳ ' + opbEsc(t.translating) + '</span>';
-    } else if (opts.onTranslate) {
+    } else if (opts.onTranslate && showTranslate) {
       html += ' <button class="opb-tr-btn">' + opbEsc(t.translate) + '</button>';
       // v6: ⟳ "Neu übersetzen" – NUR wenn die aktuelle Übersetzung aus dem
       // CACHE stammt (force ignoriert den Cache und requestet neu; gegen
@@ -1546,7 +2097,16 @@ function opbDetailHtml(hass, species, lang, opts, snapshot) {
           + opbEsc(t.forceTranslate) + '">⟳</button>';
       }
     }
+    // v6.2: 📋 Kopieren – neben Übersetzen/⟳ (Wiki-Detailansicht UND Modal)
+    if (opts.onCopy && showCopy) {
+      html += ' <button class="opb-copy-btn">' + opbEsc(t.copy) + '</button>';
+    }
     html += '</div>' + careHtml;
+    // v6.2: TEIL-Übersetzung sichtbar machen (fehlende Care-Felder benennen)
+    if (opts.partialMissing && opts.partialMissing.length) {
+      const missLabels = opts.partialMissing.map((k) => t.careLabels[k] || k);
+      html += '<div class="opb-tr-partial">⚠ ' + opbEsc(t.translatePartial(missLabels)) + '</div>';
+    }
     // Fallback transparent machen: Original + klare Statusmeldung
     if (opts.error) {
       html += '<div class="opb-tr-fail">⚠ ' + opbEsc(t.translateFail) + '</div>';
@@ -1572,45 +2132,74 @@ function opbRenderModal() {
   if (!content) return;
   // Snapshot frisch laden: ohne Entität rendert das Modal aus der Bibliothek
   const snapshot = opbLibraryGet(opbModal.species);
+  const t = OPB_I18N[opbResolveLang(opbModal.hass, opbModal.lang)];
+  // v6.2: Partial-Info aus dem Cache (UI-Hinweis + gezielter Nach-Forder-Knopf)
+  const trKey = opbModal.species + "|" + opbModal.lang;
+  const trEntry = (opbCacheLoad().translations || {})[trKey];
+  const partialMissing = (trEntry && trEntry.partial && Array.isArray(trEntry.missing))
+    ? trEntry.missing : [];
+  const cfg = opbModal.config || {};
   content.innerHTML = opbDetailHtml(opbModal.hass, opbModal.species, opbModal.lang, {
     translations: opbModal.translations,
     translating: opbModal.translating,
     error: opbModal.error,
     force: !!opbModal.transFromCache, // v6: ⟳ nur bei Cache-Herkunft
+    partialMissing: partialMissing,
+    // v6.2: Button-Sichtbarkeit aus der Karten-Config (Default: an)
+    showTranslate: cfg.show_translate !== false,
+    showCopy: cfg.show_copy_button !== false,
     onTranslate: opbModal.translating ? null : () => opbModalTranslate(),
+    onCopy: () => opbBuildPlantText(opbModal.hass, opbModal.species, opbModal.lang,
+      opbModal.translations),
   }, snapshot);
   const btn = content.querySelector(".opb-tr-btn:not(.opb-tr-force)");
   if (btn) btn.onclick = () => opbModalTranslate();
   const fbtn = content.querySelector(".opb-tr-force");
   if (fbtn) fbtn.onclick = () => opbModalTranslate(true);
+  // v6.2: 📋 Kopieren (Plaintext-Block; Fallback für Insecure Context)
+  const cbtn = content.querySelector(".opb-copy-btn");
+  if (cbtn) {
+    opbBindCopyButton(cbtn,
+      () => opbBuildPlantText(opbModal.hass, opbModal.species, opbModal.lang,
+        opbModal.translations), t);
+  }
 }
 
 /* v6: force=true überspringt den Cache-Lookup komplett ("Neu übersetzen").
-   Gleicher Pfad wie die Detailansicht – keine Doppel-Logik. */
+   Gleicher Pfad wie die Detailansicht – keine Doppel-Logik.
+   v6.2: TEIL-Cache-Eintrag (partial) – sowohl der Übersetzen-Button ALS AUCH
+   ⟳-Force verwerfen nicht alles, sondern fordern NUR die fehlenden Care-
+   Felder nach (Stufe 2 gezielt; vorhandene Übersetzungen bleiben erhalten). */
 function opbModalTranslate(force) {
   if (!opbModal || opbModal.translating) return;
   const hass = opbModal.hass, pid = opbModal.species, lang = opbModal.lang;
   const key = pid + "|" + lang;
-  if (!force) {
-    const hit = (opbCacheLoad().translations || {})[key];
-    if (hit && opbCacheFresh(hit, 30)) { // Default 30 Tage (Modal kennt keine Config)
-      opbModal.translations = hit.map;
-      opbModal.transFromCache = true; // v6: ⟳-Button erscheint (Cache-Herkunft)
-      opbApplyNamesToLibrary(pid, lang); // e.display nachziehen (falls nicht renamed)
-      opbModal.error = false;
-      opbRenderModal();
-      return;
-    }
+  const hit = (opbCacheLoad().translations || {})[key];
+  const fresh = !!(hit && opbCacheFresh(hit, 30)); // Default 30 Tage (Modal kennt keine Config)
+  const partial = !!(fresh && hit.partial);
+  if (!force && fresh && !partial) {
+    opbModal.translations = hit.map || {};
+    opbModal.transFromCache = true; // v6: ⟳-Button erscheint (Cache-Herkunft)
+    opbApplyNamesToLibrary(pid, lang); // e.display nachziehen (falls nicht renamed)
+    opbModal.error = false;
+    opbRenderModal();
+    return;
   }
   opbModal.translating = true;
   opbModal.error = false;
   opbRenderModal();
-  opbTranslateCareTolerant(hass, pid, lang, { agent: opbModal.config && opbModal.config.agent }) // zweistufig (v5)
-    .then((r) => {
+  const agent = opbModal.config && opbModal.config.agent;
+  const task = partial
+    ? opbCompleteTranslation(hass, pid, lang, { agent: agent })
+    : opbTranslateCareTolerant(hass, pid, lang, { agent: agent }) // zweistufig (v5)
+        .then((r) => {
+          opbStoreTranslation(pid, lang, r, Object.keys(opbCareSourceTexts(hass, pid)));
+          return r;
+        });
+  task.then((r) => {
       if (!opbModal || opbModal.species !== pid) return;
-      opbStoreTranslation(pid, lang, r); // map + common_names (Cache v4)
-      opbModal.transFromCache = false; // v6: frisches Ergebnis, kein Cache
-      if (Object.keys(r.map).length) opbModal.translations = r.map;
+      opbModal.transFromCache = partial; // v6.2: Teile stammen evtl. aus dem Cache
+      if (r && r.map && Object.keys(r.map).length) opbModal.translations = r.map;
     })
     .catch((e) => {
       console.warn("[openplantbook] Modal-Übersetzung fehlgeschlagen:", e);
@@ -1628,7 +2217,9 @@ function opbOpenModal(hass, species, cfg) {
   cfg = cfg || {};
   opbModal = {
     hass: hass, species: species,
-    lang: opbEffectiveLang(cfg),
+    // v6.2: AUFGELÖSTE Sprache – Cache-Keys ("pid|lang") dürfen nie "auto"
+    // enthalten, sonst finden Übersetzungen/Namen nie wieder zusammen
+    lang: opbResolveLang(hass, opbEffectiveLang(cfg)),
     config: cfg,
     translations: {}, translating: false, error: false,
     transFromCache: false, // v6: aktuelle Übersetzung stammt aus dem Cache?
@@ -1679,6 +2270,7 @@ class OpenPlantbookWikiCard extends HTMLElement {
     this._trFromCache = {};    // v6: pid|lang → Übersetzung kam aus dem Cache (⟳)
     this._cacheClearArmed = false; // v6: zweistufige Bestätigung "🗑 Cache löschen"
     this._cacheClearTimer = null;
+    this._langOptsSig = null;    // v6.2: Dropdown-Optionen nur bei echter Änderung neu bauen
   }
 
   setConfig(config) {
@@ -1686,6 +2278,10 @@ class OpenPlantbookWikiCard extends HTMLElement {
     // vorbelegte Startsuche). Bestehende Configs mit dem Feld laufen einfach
     // weiter: Feld ignorieren, kein Fehler, keine Suche.
     this._config = config || {};
+    // v6.2: Original-Sprache aus Config/YAML merken – „⚙ Config folgen" im
+    // Dropdown stellt diesen Wert wieder her (das Dropdown führt `language`
+    // in der In-Memory-Config mit, damit der Round-Trip sauber bleibt)
+    this._origLang = String((this._config && this._config.language) || "auto").toLowerCase();
   }
 
   /* Visueller Editor: VANILLA-JS-Formular (keine Lit-/Build-Abhängigkeit),
@@ -1761,9 +2357,6 @@ class OpenPlantbookWikiCard extends HTMLElement {
     const title = opbEsc(this._config.title || "Pflanzen-Wiki");
     const eff = opbEffectiveLang(this._config);
     const t = opbGetT(this._hass, eff);
-    const langOpts = OPB_LANGS.map((l) =>
-      '<option value="' + l + '"' + (eff === l ? " selected" : "") + '>' + opbLangLabel(l) + '</option>'
-    ).join("");
     this.shadowRoot.innerHTML = `
       <style>
         ${OPB_CSS}
@@ -1851,7 +2444,7 @@ class OpenPlantbookWikiCard extends HTMLElement {
             <button class="opb-favtab fav" title="${opbEsc(t.favorites)}">⭐</button>
             <button class="opb-favtab lib" title="${opbEsc(t.library)}">${"🌱"}</button>
             <button class="opb-cache-clear" title="${opbEsc(t.cacheClear)}">🗑</button>
-            <select class="opb-lang" title="${opbEsc(t.langTitle)}">${langOpts}</select>
+            <select class="opb-lang" title="${opbEsc(t.langTitle)}">${opbLangSelectHtml(this._hass, this._config)}</select>
           </span>
         </div>
         <input class="opb-search" type="text" placeholder="${opbEsc(t.placeholder)}">
@@ -1882,9 +2475,29 @@ class OpenPlantbookWikiCard extends HTMLElement {
 
     // Sprach-Dropdown zur Laufzeit; Auswahl persistiert in localStorage.
     // Config `language` ist nur der Default und wird hier mitgeführt.
+    // v6.2: Option "⚙ Config folgen" löscht die gespeicherte Wahl – damit
+    // wirkt wieder `language` aus der Config/YAML (Priorität sichtbar).
     const langSel = this.shadowRoot.querySelector(".opb-lang");
     langSel.onchange = (e) => {
       const v = e.target.value;
+      if (v === "__config__") {
+        // v6.2: Config-Wert wiederherstellen (das Dropdown hatte `language`
+        // mitgeführt) – DANN erst die gespeicherte Wahl löschen, damit die
+        // effektive Sprache wieder = language aus der Config/YAML ist
+        this._config = Object.assign({}, this._config,
+          { language: this._origLang || "auto" });
+        opbClearSavedLang(); // gespeicherte Laufzeit-Wahl löschen
+        this._trTried = {}; // ggf. andere effektive Sprache → Übersetzungen neu erlauben
+        if (opbModal) {
+          opbModal.lang = opbResolveLang(this._hass, opbEffectiveLang(this._config));
+          opbModal.translations = {};
+          opbModal.error = false;
+          opbModal.transFromCache = false;
+          opbRenderModal();
+        }
+        this._render();
+        return;
+      }
       this._config = Object.assign({}, this._config, { language: v });
       opbSaveLang(v);
       this._trTried = {}; // neue Sprache → Übersetzungen neu erlauben
@@ -2289,26 +2902,37 @@ class OpenPlantbookWikiCard extends HTMLElement {
   async _translate(pid, lang, force) {
     const key = pid + "|" + lang;
     if (this._trBusy === key) return;
-    if (!force) {
-      const cache = opbCacheLoad();
-      const hit = (cache.translations || {})[key];
-      if (hit && opbCacheFresh(hit, opbCacheDays(this._config))) {
-        this._transMap[key] = hit.map;
-        this._trErrKey = null;
-        this._trFromCache[key] = true; // v6: ⟳ erscheint (Cache-Herkunft)
-        opbApplyNamesToLibrary(pid, lang); // e.display nachziehen (falls nicht renamed)
-        this._render();
-        return;
-      }
+    const cache = opbCacheLoad();
+    const hit = (cache.translations || {})[key];
+    const fresh = !!(hit && opbCacheFresh(hit, opbCacheDays(this._config)));
+    if (!force && fresh && !hit.partial) {
+      // Kompletter, frischer Cache-Treffer → ohne Request anzeigen
+      this._transMap[key] = hit.map || {};
+      this._trErrKey = null;
+      this._trFromCache[key] = true; // v6: ⟳ erscheint (Cache-Herkunft)
+      opbApplyNamesToLibrary(pid, lang); // e.display nachziehen (falls nicht renamed)
+      this._render();
+      return;
     }
     this._trBusy = key;
     this._trErrKey = null;
     this._render();
     try {
-      const r = await opbTranslateCareTolerant(this._hass, pid, lang, { agent: this._config.agent }); // zweistufig (v5)
-      opbStoreTranslation(pid, lang, r); // map + common_names (Cache v4)
-      this._transMap[key] = r.map;
-      this._trFromCache[key] = false; // v6: frisches Ergebnis, kein Cache
+      let r;
+      if (fresh && hit.partial) {
+        // v6.2: TEIL-Übersetzung im Cache → Übersetzen-Button UND ⟳-Force
+        // brechen nicht alles weg, sondern fordern NUR die fehlenden Care-
+        // Felder nach (Stufe 2 gezielt; Vorhandenes bleibt erhalten)
+        r = await opbCompleteTranslation(this._hass, pid, lang, { agent: this._config.agent });
+        this._trFromCache[key] = true; // Teile stammen aus dem Cache
+      } else {
+        r = await opbTranslateCareTolerant(this._hass, pid, lang, { agent: this._config.agent }); // zweistufig (v5)
+        // v6.2: expected-Felder mitgeben → LLM liefert nur Namen = partial
+        // (statt "fertig") → UI-Hinweis + gezielter Nach-Forder
+        opbStoreTranslation(pid, lang, r, Object.keys(opbCareSourceTexts(this._hass, pid)));
+        this._trFromCache[key] = false; // v6: frisches Ergebnis, kein Cache
+      }
+      this._transMap[key] = (r && r.map) || {};
     } catch (e) {
       // Nie stillschweigend: Original bleibt sichtbar + Statusmeldung (i18n)
       console.warn("[openplantbook] Übersetzung fehlgeschlagen:", e);
@@ -2342,6 +2966,19 @@ class OpenPlantbookWikiCard extends HTMLElement {
       ccEl.title = this._cacheClearArmed ? t.sure : t.cacheClear;
       ccEl.classList.toggle("armed", this._cacheClearArmed);
     }
+    // v6.2: Sprach-Dropdown: Titel erklärt die Priorität, Optionen werden
+    // nur bei ECHTER Änderung neu gebaut (nie beim hass-Tick, sonst klemmt
+    // das offene Dropdown / der Fokus)
+    const langSelEl = this.shadowRoot.querySelector(".opb-lang");
+    if (langSelEl) {
+      langSelEl.title = t.langTitle + " — " + t.langPriority;
+      const lsig = [opbSavedLangValid() || "", (this._config && this._config.language) || "",
+        opbResolveLang(this._hass, "auto"), eff].join("|");
+      if (langSelEl._opbSig !== lsig) {
+        langSelEl.innerHTML = opbLangSelectHtml(this._hass, this._config);
+        langSelEl._opbSig = lsig;
+      }
+    }
     inputEl.placeholder = t.placeholder;
     const sr = this._hass.states[OPB_SEARCH];
 
@@ -2358,15 +2995,22 @@ class OpenPlantbookWikiCard extends HTMLElement {
       // Detailansicht (kann aus dem Bibliotheks-Snapshot rendern, wenn die
       // Entität fehlt/unknown ist; Live-Daten haben Vorrang, wenn vorhanden)
       const pid = this._selected;
-      const key = pid + "|" + eff;
+      // v6.2: Cache-Keys NUR mit AUFGELÖSTER Sprache ("auto" nie als Key –
+      // sonst landen Übersetzungen unter pid|auto und werden nie gefunden)
+      const langR = opbResolveLang(this._hass, eff);
+      const key = pid + "|" + langR;
       const st = this._hass.states[opbEntityId(pid)];
       const libSnap = opbLibraryGet(pid);
       // translate_auto (Opt-in, Default aus): einmalig, wenn Daten vorhanden
       if (this._config.translate_auto && st && !this._transMap[key]
           && this._trBusy !== key && !this._trTried[key]) {
         this._trTried[key] = true;
-        this._translate(pid, eff);
+        this._translate(pid, langR);
       }
+      // v6.2: Partial-Hinweis aus dem Cache (fehlende Care-Felder)
+      const trEntry = (opbCacheLoad().translations || {})[key];
+      const partialMissing = (trEntry && trEntry.partial && Array.isArray(trEntry.missing))
+        ? trEntry.missing : [];
       resultsEl.style.display = "none";
       statusEl.style.display = "none";
       detailEl.style.display = "block";
@@ -2377,17 +3021,26 @@ class OpenPlantbookWikiCard extends HTMLElement {
           translating: this._trBusy === key,
           error: this._trErrKey === key,
           force: !!this._trFromCache[key], // v6: ⟳ nur bei Cache-Herkunft
-          onTranslate: () => this._translate(pid, eff),
+          partialMissing: partialMissing,
+          showCopy: this._config.show_copy_button !== false, // v6.2 (Default an)
+          onTranslate: () => this._translate(pid, langR),
+          onCopy: () => opbBuildPlantText(this._hass, pid, langR, this._transMap[key] || {}),
         }, libSnap);
       detailEl.querySelector(".opb-back").onclick = () => {
         this._selected = null;
         this._render();
       };
       const trBtn = detailEl.querySelector(".opb-tr-btn:not(.opb-tr-force)");
-      if (trBtn) trBtn.onclick = () => this._translate(pid, eff);
+      if (trBtn) trBtn.onclick = () => this._translate(pid, langR);
       // v6: ⟳ "Neu übersetzen" (force – ignoriert den Cache)
       const trF = detailEl.querySelector(".opb-tr-force");
-      if (trF) trF.onclick = () => this._translate(pid, eff, true);
+      if (trF) trF.onclick = () => this._translate(pid, langR, true);
+      // v6.2: 📋 Kopieren (Plaintext-Block; Fallback für Insecure Context)
+      const cpBtn = detailEl.querySelector(".opb-copy-btn");
+      if (cpBtn) {
+        opbBindCopyButton(cpBtn,
+          () => opbBuildPlantText(this._hass, pid, langR, this._transMap[key] || {}), t);
+      }
       if (!st) opbFetch(this._hass, pid);
       return;
     }
@@ -2481,26 +3134,155 @@ function opbDefine(name, cls) {
 }
 opbDefine("openplantbook-wiki-card", OpenPlantbookWikiCard);
 
+/* ═══════════════════ v6.2: Random-Modus (plant-card) ═══════════════════
+ * Buchstabengewichte aus data/letter-frequencies.json (im Repo; Quelle: GBIF
+ * Species API – 3800 von 72827 Plantae-Gattungen, Erstbuchstaben botanischer
+ * Gattungsnamen). Top: C/P/S/A, Schlusslichter: Q/Y/X/Z – so landet die
+ * Zufallsbuchstaben-Wahl dort, wo die meisten Gattungen starten (mehr
+ * Trefferchance). ALLE Random-Optionen sind OPT-IN: plant_mode default
+ * "fixed" = exakt das bisherige Verhalten (kein Roll, keine State-Writes). */
+
+/* Gewichte in % (Summe ≈ 99.99; Rundung fällt auf den letzten Buchstaben). */
+const OPB_LETTER_WEIGHTS = {
+  A: 8.63, B: 4.63, C: 12.47, D: 5.53, E: 5.03, F: 1.55, G: 4.32, H: 5.61,
+  I: 0.92, J: 0.84, K: 1.39, L: 5.05, M: 5.26, N: 3.29, O: 2.50, P: 11.45,
+  Q: 0.05, R: 3.53, S: 8.71, T: 5.71, U: 0.45, V: 1.05, W: 1.03, X: 0.39,
+  Y: 0.18, Z: 0.42,
+};
+const OPB_LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K",
+  "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"];
+
+/* Modul-Flag für every_load: sig → Zeitstempel des letzten Rolls in DIESER
+ * Seiten-Session (gegen Mehrfach-Rolls bei engem Takt/Element-Neubau). */
+const OPB_PLANT_ROLLS = {};
+
+/* Roll-Stand PRO KARTEN-CONFIG: {<config-sig>:{ts,day?,species,mode}} */
+const OPB_PLANT_STATE_KEY = "opb_plantcard_state";
+
+/* Gewichteter Buchstabe: kumulative Schwellen, Zufall aus [0,100).
+ * `rng` injizierbar (Tests). */
+function opbPickWeightedLetter(rng) {
+  const r = (typeof rng === "function" ? rng() : Math.random()) * 100;
+  let acc = 0;
+  for (let i = 0; i < OPB_LETTERS.length; i++) {
+    acc += OPB_LETTER_WEIGHTS[OPB_LETTERS[i]];
+    if (r < acc) return OPB_LETTERS[i];
+  }
+  return OPB_LETTERS[OPB_LETTERS.length - 1];
+}
+
+/* Zufalls-Index 0..n-1 – NIEMALS n oder darüber (Math.random < 1; zusätzlich
+ * geklammert, damit nie eine erfundene große Zahl entsteht). */
+function opbRandInt(n, rng) {
+  if (!(n > 0)) return 0;
+  const r = (typeof rng === "function" ? rng() : Math.random());
+  const i = Math.floor(r * n);
+  return Math.min(n - 1, Math.max(0, i));
+}
+
+/* Ziel-Pflanze aus einem Suchergebnis ({pid:name,…}) wählen:
+ * – len<=2 → Eintrag nehmen (History übersprungen)
+ * – sonst frische Pids (nicht in History) bevorzugen – so wächst die eigene
+ *   Bibliothek; wenn ALLE in der History → Wiederholung erlauben
+ * – Index IMMER < len (Cap) */
+function opbPickFromResults(results, historyPids, rng) {
+  const pids = Object.keys(results || {});
+  if (!pids.length) return null;
+  if (pids.length <= 2) return pids[opbRandInt(pids.length, rng)];
+  const hist = Array.isArray(historyPids) ? historyPids : [];
+  const fresh = pids.filter((p) => hist.indexOf(p) < 0);
+  const pool = fresh.length ? fresh : pids;
+  return pool[opbRandInt(pool.length, rng)];
+}
+
+function opbPlantStateLoad() {
+  try {
+    const d = JSON.parse(localStorage.getItem(OPB_PLANT_STATE_KEY));
+    return (d && typeof d === "object") ? d : {};
+  } catch (e) { return {}; }
+}
+function opbPlantStateGet(sig) { return opbPlantStateLoad()[sig] || null; }
+function opbPlantStateSet(sig, state) {
+  try {
+    const all = opbPlantStateLoad();
+    all[sig] = state;
+    localStorage.setItem(OPB_PLANT_STATE_KEY, JSON.stringify(all));
+  } catch (e) {}
+}
+function opbPlantMode(cfg) {
+  const m = String((cfg && cfg.plant_mode) || "fixed").toLowerCase();
+  return ["fixed", "daily", "interval", "every_load"].indexOf(m) >= 0 ? m : "fixed";
+}
+function opbIntervalHours(cfg) {
+  const n = parseFloat(cfg && cfg.interval_hours);
+  return (Number.isFinite(n) && n > 0) ? n : 24; // Default 24
+}
+function opbMinRollMinutes(cfg) {
+  const n = parseInt(cfg && cfg.min_roll_minutes, 10);
+  return (Number.isFinite(n) && n >= 0) ? n : 10; // Default ~10
+}
+function opbLocalDayKey(d) {
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")
+    + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+/* Roll fällig? – state = {ts,day?,species,mode} aus opb_plantcard_state */
+function opbPlantNeedRoll(mode, cfg, state, now, sig) {
+  if (mode === "daily") {
+    if (!state || typeof state.ts !== "number") return true;
+    return state.day !== opbLocalDayKey(new Date(now));
+  }
+  if (mode === "interval") {
+    if (!state || typeof state.ts !== "number") return true;
+    return (now - state.ts) >= opbIntervalHours(cfg) * 3600000;
+  }
+  if (mode === "every_load") {
+    const gap = opbMinRollMinutes(cfg) * 60000;
+    const last = OPB_PLANT_ROLLS[sig] || 0;
+    if (now - last < gap) return false; // Session-Flag: gerade (kürzlich) gerollt
+    if (!state || typeof state.ts !== "number") return true;
+    return (now - state.ts) >= gap;
+  }
+  return false; // fixed: nie
+}
+
 /* ═══════════════════ Karte 2: Pflanze mit Klick → Info-Fenster ═══════════════════ */
 class OpenPlantbookPlantCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
     this._built = false;
+    this._species = null;      // tatsächliche Pflanze (fixed: Config, Random: gerollt)
+    this._roll = null;         // aktiver Roll {sig, letter, attempts}
+    this._rollPendingHash = null;
+    this._rollTimer = null;
+    this._triedAuto = {};      // auto_translate: pid|lang schon ausgelöst
   }
 
   setConfig(config) {
     if (!config || !config.species) throw new Error("openplantbook-plant-card: 'species' fehlt");
     this._config = config;
     this._built = false;
+    this._species = null;
+    if (this._rollTimer) { clearTimeout(this._rollTimer); this._rollTimer = null; }
+    this._roll = null;
   }
+
+  /* v6.2: visueller Editor auch für die plant-card (HA erkennt statische
+     getConfigElement(); das Formular zweigt am config.type zweigeteilt) */
+  static getConfigElement() { return document.createElement("opb-config-form"); }
+  getConfigElement() { return OpenPlantbookPlantCard.getConfigElement(); }
 
   set hass(hass) {
     this._hass = hass;
     if (!this._built) {
       this._build();
       opbFetch(hass, this._config.species); // Daten schon beim Laden holen (Integration-Cache 24h)
+      // v6.2: Random-Modus – NUR bei echtem (Neu-)Load, nie bei hass-Ticks!
+      this._decideRoll(hass);
     }
+    this._rollTick(hass);
+    this._maybeAutoTranslate(hass);
     opbRefreshModal(hass);
     this._render();
   }
@@ -2513,9 +3295,115 @@ class OpenPlantbookPlantCard extends HTMLElement {
     return { species: "monstera" };
   }
 
+  /* Signatur DERSER KARTEN-CONFIG → State-Namespace (zwei Plant-Cards
+     überschreiben sich nicht; identische Configs teilen sich den Roll-Stand
+     bewusst – z. B. „Pflanze des Tages" auf zwei Karten). */
+  _plantSig() { return opbSig(this._config || {}); }
+
+  _decideRoll(hass) {
+    const cfg = this._config || {};
+    const mode = opbPlantMode(cfg);
+    if (mode === "fixed") { this._species = cfg.species; return; } // kein Roll, keine State-Writes
+    const sig = this._plantSig();
+    const state = opbPlantStateGet(sig);
+    const now = Date.now();
+    if (state && state.species && !opbPlantNeedRoll(mode, cfg, state, now, sig)) {
+      this._species = state.species;
+      opbFetch(hass, this._species);
+      return;
+    }
+    this._species = cfg.species || null; // Übergabe, bis der Roll fertig ist
+    this._startRoll(hass, sig, 0);
+  }
+
+  _startRoll(hass, sig, attempt) {
+    if (this._rollTimer) { clearTimeout(this._rollTimer); this._rollTimer = null; }
+    const letter = opbPickWeightedLetter();
+    this._roll = { sig: sig, letter: letter, attempts: (attempt || 0) + 1 };
+    this._rollPendingHash = opbSearchHash(hass.states[OPB_SEARCH]);
+    OPB_PLANT_ROLLS[sig] = Date.now(); // Modul-Flag (every_load-Cooldown)
+    hass.callService(OPB_DOMAIN, "search", { alias: letter });
+    // Timeout: liefert die Suche nichts (Entity fehlt/träge), nächster Buchstabe
+    this._rollTimer = setTimeout(() => this._rollTimeout(hass), 12000);
+    this._render();
+  }
+
+  _rollTimeout(hass) {
+    const r = this._roll;
+    if (!r) return;
+    if (r.attempts < 4) this._startRoll(hass, r.sig, r.attempts); // bis zu 3 weitere Versuche
+    else this._rollFail(hass);
+  }
+
+  _rollFail(hass) {
+    if (this._rollTimer) { clearTimeout(this._rollTimer); this._rollTimer = null; }
+    console.warn("[openplantbook] Random-Modus: keine Treffer nach "
+      + "Buchstaben-Versuchen – Fallback auf config species.");
+    this._roll = null;
+    this._species = (this._config || {}).species || null;
+    opbFetch(hass, this._species);
+    this._render();
+  }
+
+  _rollTick(hass) {
+    const r = this._roll;
+    if (!r) return;
+    const sr = hass.states[OPB_SEARCH];
+    if (opbSearchHash(sr) === this._rollPendingHash) return; // noch nichts Neues
+    if (this._rollTimer) { clearTimeout(this._rollTimer); this._rollTimer = null; }
+    const attrs = (sr && sr.attributes) || {};
+    const pids = Object.keys(attrs);
+    if (!pids.length) {
+      if (r.attempts < 4) { this._startRoll(hass, r.sig, r.attempts); return; }
+      this._rollFail(hass);
+      return;
+    }
+    // History: frische Pids bevorzugen (Bibliotheksaufbau)
+    const cache = opbCacheLoad();
+    const hist = Array.isArray(cache.roll_history) ? cache.roll_history : [];
+    const pid = opbPickFromResults(attrs, hist);
+    this._applyRoll(hass, r.sig, pid);
+  }
+
+  _applyRoll(hass, sig, pid) {
+    this._roll = null;
+    this._species = pid;
+    // State pro Karten-Config namespaced (daily/interval/every_load)
+    const state = { ts: Date.now(), species: pid, mode: opbPlantMode(this._config) };
+    if (state.mode === "daily") state.day = opbLocalDayKey(new Date());
+    opbPlantStateSet(sig, state);
+    // Roll-History: letzte ~20 pids
+    const cache = opbCacheLoad();
+    cache.roll_history = Array.isArray(cache.roll_history) ? cache.roll_history : [];
+    cache.roll_history = cache.roll_history.filter((p) => p !== pid);
+    cache.roll_history.unshift(pid);
+    if (cache.roll_history.length > 20) cache.roll_history.length = 20;
+    opbCacheSave(cache);
+    // Bibliotheksaufbau + Daten holen. KEIN hintName: der Karten-Titel gehört
+    // im Random-Modus nicht zur gerollten Pflanze. Übersetzung nur via
+    // auto_translate (Token-Sparung) – siehe _maybeAutoTranslate.
+    opbLibraryUpsert(hass, pid, {});
+    opbFetch(hass, pid);
+    this._render();
+  }
+
+  /* auto_translate (Opt-in, Default aus): nach dem Roll einmalig Translation
+     der UI-Sprache auslösen – sobald die Entität da ist (sonst wäre der
+     Prompt leer). Verbraucht LLM-Tokens. */
+  _maybeAutoTranslate(hass) {
+    const cfg = this._config || {};
+    if (!cfg.auto_translate || !this._species || this._roll) return;
+    if (!hass.states[opbEntityId(this._species)]) return; // auf Entität warten
+    const lang = opbResolveLang(hass, opbEffectiveLang(cfg));
+    const key = this._species + "|" + lang;
+    if (this._triedAuto[key]) return;
+    this._triedAuto[key] = true;
+    opbEnsureNamesBackground(hass, this._species, lang,
+      { agent: cfg.agent, translate_auto: true });
+  }
+
   _build() {
     this._built = true;
-    const h = parseInt(this._config.image_height, 10) || 160;
     const t = opbGetT(this._hass, opbEffectiveLang(this._config));
     this.shadowRoot.innerHTML = `
       <style>
@@ -2528,46 +3416,119 @@ class OpenPlantbookPlantCard extends HTMLElement {
         .opb-ph { display: flex; align-items: center; justify-content: center;
           font-size: 42px; background: rgba(128,128,128,.12); }
         .opb-plant-body { padding: 10px 14px; }
-        .opb-plant-title { font-weight: 600; }
-        .opb-plant-pid { opacity: .6; font-style: italic; font-size: .9em; }
+        .opb-plant-top { display: flex; align-items: center; gap: 6px; }
+        .opb-plant-title { font-weight: 600; flex: 1; min-width: 0; }
+        .opb-plant-lang { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
+          background: transparent; color: inherit; font-size: .8em; padding: 2px 4px;
+          cursor: pointer; flex: none; }
+        .opb-plant-refresh { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
+          background: transparent; color: inherit; font-size: .8em; padding: 2px 8px;
+          cursor: pointer; line-height: 1; flex: none; }
+        .opb-plant-pid { opacity: .6; font-style: italic; font-size: .9em; margin-top: 2px; }
       </style>
       <div class="card" title="${opbEsc(t.clickHint)}">
         <div class="opb-plant-media"></div>
         <div class="opb-plant-body">
-          <div class="opb-plant-title">${opbEsc(this._config.title || this._config.species)}</div>
+          <div class="opb-plant-top">
+            <div class="opb-plant-title"></div>
+            <select class="opb-plant-lang"></select>
+            <button class="opb-plant-refresh" title="${opbEsc(t.plantRefresh)}">⟳</button>
+          </div>
           <div class="opb-plant-pid"></div>
         </div>
       </div>`;
-    this.shadowRoot.querySelector(".card").onclick = () => {
-      // v4: Klick legt einen Bibliotheks-Eintrag an (gleicher Pfad wie im
-      // Wiki); der Karten-Titel gilt als Nutzer-Wahl (renamed-Marker).
-      const isNew = !opbLibraryGet(this._config.species);
-      opbLibraryUpsert(this._hass, this._config.species,
-        { hintName: this._config.title || null });
+    const self = this;
+    // Klick → Modal (gerollte ODER fixe Pflanze). Steuerelemente öffnen kein
+    // Modal (Button/Select abfangen).
+    this.shadowRoot.querySelector(".card").onclick = (ev) => {
+      const tgt = ev.target;
+      if (tgt && tgt.closest && tgt.closest("select, button")) return;
+      const sp = self._species || self._config.species;
+      const isNew = !opbLibraryGet(sp);
+      // fixed: Karten-Titel = Nutzer-Wahl (renamed-Marker). Random: NICHT –
+      // der Titel gehört nicht zur gerollten Pflanze.
+      const hintName = opbPlantMode(self._config) === "fixed"
+        ? (self._config.title || null) : null;
+      opbLibraryUpsert(self._hass, sp, { hintName: hintName });
       if (isNew) {
-        const lang = opbResolveLang(this._hass, opbEffectiveLang(this._config));
-        opbEnsureNamesBackground(this._hass, this._config.species, lang, this._config);
+        const lang = opbResolveLang(self._hass, opbEffectiveLang(self._config));
+        opbEnsureNamesBackground(self._hass, sp, lang, self._config);
       }
-      opbOpenModal(this._hass, this._config.species, this._config);
+      opbOpenModal(self._hass, sp, self._config);
+    };
+    // v6.2: Sprach-Dropdown auf der Karte (show_lang_selector) – gleiches
+    // Verhalten wie im Wiki („⚙ Config folgen" löscht die gespeicherte Wahl)
+    const langSel = this.shadowRoot.querySelector(".opb-plant-lang");
+    langSel.onchange = (e) => {
+      const v = e.target.value;
+      if (v === "__config__") {
+        opbClearSavedLang();
+      } else {
+        self._config = Object.assign({}, self._config, { language: v });
+        opbSaveLang(v);
+      }
+      if (opbModal) {
+        opbModal.lang = opbResolveLang(self._hass, opbEffectiveLang(self._config));
+        opbModal.translations = {};
+        opbModal.error = false;
+        opbModal.transFromCache = false;
+        opbRenderModal();
+      }
+      self._render();
+    };
+    // v6.2: ⟳ Pflanzendaten aktualisieren (show_image_refresh) – erzwingt
+    // openplantbook.get für die angezeigte Pflanze (Integration cached 24h)
+    const rfBtn = this.shadowRoot.querySelector(".opb-plant-refresh");
+    rfBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      const sp = self._species || self._config.species;
+      if (sp && self._hass) self._hass.callService(OPB_DOMAIN, "get", { species: sp, include: "care" });
     };
   }
 
   _render() {
     if (!this._hass || !this._built) return;
-    const ent = opbEntityId(this._config.species);
+    const cfg = this._config || {};
+    const t = opbGetT(this._hass, opbEffectiveLang(cfg));
+    const sp = this._species || cfg.species;
+    const ent = opbEntityId(sp);
     const st = this._hass.states[ent];
     const media = this.shadowRoot.querySelector(".opb-plant-media");
     const pidEl = this.shadowRoot.querySelector(".opb-plant-pid");
-    const h = parseInt(this._config.image_height, 10) || 160;
+    const titleEl = this.shadowRoot.querySelector(".opb-plant-title");
+    const h = parseInt(cfg.image_height, 10) || 160;
     const img = st && st.attributes.image_url;
     if (img) {
       media.innerHTML = '<img class="opb-plant-img" style="height:' + h + 'px" src="' + opbEsc(encodeURI(img)) + '" alt="">';
     } else if (!media.innerHTML) {
       media.innerHTML = '<div class="opb-ph" style="height:' + h + 'px">🌿</div>';
     }
-    pidEl.textContent = st && st.attributes.pid ? st.attributes.pid : this._config.species;
+    if (titleEl) titleEl.textContent = cfg.title || sp || "";
+    if (pidEl) {
+      // Während eines Rolls: Statusmeldung statt pid (i18n)
+      pidEl.textContent = this._roll ? t.picking
+        : ((st && st.attributes.pid) ? st.attributes.pid : (sp || ""));
+    }
+    // v6.2: Sprach-Dropdown (Optionen nur bei echter Änderung neu bauen)
+    const langSel = this.shadowRoot.querySelector(".opb-plant-lang");
+    if (langSel) {
+      langSel.style.display = cfg.show_lang_selector === false ? "none" : "";
+      const sig = [opbSavedLangValid() || "", cfg.language || "",
+        opbResolveLang(this._hass, "auto"),
+        opbResolveLang(this._hass, opbEffectiveLang(cfg))].join("|");
+      if (langSel._opbSig !== sig) {
+        langSel.innerHTML = opbLangSelectHtml(this._hass, cfg);
+        langSel._opbSig = sig;
+      }
+    }
+    const rfBtn = this.shadowRoot.querySelector(".opb-plant-refresh");
+    if (rfBtn) {
+      rfBtn.style.display = cfg.show_image_refresh === false ? "none" : "";
+      rfBtn.title = t.plantRefresh;
+    }
   }
 }
+
 opbDefine("openplantbook-plant-card", OpenPlantbookPlantCard);
 
 /* ═══════════════════ Visueller Editor (getConfigElement) ═══════════════════
@@ -2718,18 +3679,86 @@ class OpbConfigForm extends HTMLElement {
       }
       this._rendered = true;
       const c = this._config || {};
+      // v6.2: Formular-Inhalt hängt am Kartentyp – pro Typ nur dessen Optionen
+      this._isPlantForm = c.type === "custom:openplantbook-plant-card";
+      const agentOpts = this._agentOptsHtml(c);
       const ents = this._conversationEntities();
       const agentInList = !c.agent || ents.some((e) => e.id === c.agent);
       const unknownAgent = agentInList ? "" : String(c.agent);
-      const agentOpts = this._agentOptsHtml(c);
       // v6.1: Signatur merken – hass-Updates aktualisieren NUR das Dropdown
       // in place (nie ein Full-Re-Render, sonst Fokusverlust beim Tippen)
       this._lastAgentSig = this._agentSig();
       const langOpts = OPB_LANGS.map((l) =>
         '<option value="' + l + '"' + (String(c.language || "auto") === l ? " selected" : "") + ">"
-        + opbLangLabel(l) + "</option>").join("");
-      const num = (v) => (v === undefined || v === null ? "" : v);
-      this.innerHTML = `
+        + opbLangLabel(l, this._hass) + "</option>").join("");
+      // v6.2: Sprach-Priorität sichtbar machen (UI-Rätsel „Config stand auf
+      // auto, UI zeigte RU"): gespeicherte Wahl warnen + Priorität erklären
+      const saved = opbSavedLangValid();
+      const X = {
+        num: (v) => (v === undefined || v === null ? "" : v),
+        langOpts: langOpts,
+        agentOpts: agentOpts,
+        agentInList: agentInList,
+        unknownAgent: unknownAgent,
+        savedWarn: saved
+          ? '<div style="font-size:.9em;color:#e67e22">⚠ Im Browser ist <b>'
+            + saved.toUpperCase() + '</b> gespeichert (Laufzeit-Wahl aus dem Dropdown '
+            + 'in der Karte). Die hier gewählte Sprache wirkt erst, wenn in der Karte '
+            + '„⚙ Config folgen" gewählt wurde (löscht die gespeicherte Wahl).</div>'
+          : "",
+        langNote: '<small style="opacity:.7">Nur der DEFAULT. Priorität: gespeicherte '
+          + 'Laufzeit-Wahl (Dropdown in der Karte, Browser) &gt; language (hier) &gt; '
+          + 'auto &gt; Systemsprache. Gespeicherte Wahl löschen: „⚙ Config folgen" '
+          + 'in der Karte.</small>',
+      };
+      this.innerHTML = this._isPlantForm ? this._plantFormHtml(c, X) : this._wikiFormHtml(c, X);
+      const self = this;
+      const emit = () => self._emit();
+      this.querySelectorAll("input, select").forEach((el) => {
+        el.addEventListener("input", emit);
+        el.addEventListener("change", emit);
+      });
+      // "Freier Text…" blendet das Freitextfeld ein
+      const agentSel = this.querySelector(".cfg-agent");
+      agentSel.addEventListener("change", () => {
+        const row = this.querySelector(".cfg-agentfree-row");
+        const free = this.querySelector(".cfg-agentfree");
+        if (agentSel.value === "__free__") {
+          row.style.display = "";
+          if (!free.value) free.focus();
+        } else {
+          row.style.display = "none";
+        }
+      });
+      // v6.2: plant_mode steuert, welche Zusatzfelder sichtbar sind
+      const modeSel = this.querySelector(".cfg-plantmode");
+      if (modeSel) {
+        const sync = () => {
+          const rowI = this.querySelector(".cfg-interval-row");
+          const rowM = this.querySelector(".cfg-minroll-row");
+          if (rowI) rowI.style.display = modeSel.value === "interval" ? "block" : "none";
+          if (rowM) rowM.style.display = modeSel.value === "every_load" ? "block" : "none";
+        };
+        modeSel.addEventListener("change", sync);
+        sync();
+      }
+      // v6: Fokus + Selektion WIEDERHERSTELLEN (nach echtem Re-Render)
+      if (focusSel) {
+        const el = this.querySelector(focusSel);
+        if (el) {
+          el.focus();
+          try { el.setSelectionRange(selStart, selEnd); } catch (e) {}
+        }
+      }
+    } catch (e) {
+      console.error("[openplantbook] Editor _render() fehlgeschlagen:", e);
+    }
+  }
+
+  /* v6.2: Formular-Inhalt der WIKI-Karte (nur Wiki-Optionen) */
+  _wikiFormHtml(c, X) {
+    const num = X.num;
+    return `
         <div class="opb-cfg" style="display:flex;flex-direction:column;gap:12px;padding:4px 0;color:inherit">
           <label>Titel<br>
             <input class="cfg-title" type="text" style="width:100%" value="${opbEsc(c.title || "")}">
@@ -2739,9 +3768,8 @@ class OpbConfigForm extends HTMLElement {
             <small style="opacity:.7">z. B. input_text.pflanze – eine externe Pflanze per Klick öffnen.
             Der Wert landet zusätzlich in der Bibliothek.</small></label>
           <label>Anzeigesprache (language)<br>
-            <select class="cfg-lang" style="width:100%">${langOpts}</select>
-            <small style="opacity:.7">Nur der DEFAULT – die Auswahl im Dropdown zur Laufzeit
-            gewinnt und wird im Browser gespeichert.</small></label>
+            <select class="cfg-lang" style="width:100%">${X.langOpts}</select>
+            ${X.savedWarn}${X.langNote}</label>
           <label>Daten-Cache in Tagen (cache_days)<br>
             <input class="cfg-cache" type="number" style="width:100%" value="${num(c.cache_days)}" placeholder="30">
             <small style="opacity:.7">Gilt NUR für Suchcache, Übersetzungen und common_names.
@@ -2768,11 +3796,14 @@ class OpbConfigForm extends HTMLElement {
           <label style="display:flex;align-items:center;gap:8px">
             <input class="cfg-trauto" type="checkbox" ${c.translate_auto ? "checked" : ""}>
             Pflegehinweise automatisch übersetzen (translate_auto)</label>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input class="cfg-showc" type="checkbox" ${c.show_copy_button !== false ? "checked" : ""}>
+            Kopieren-Button anzeigen (show_copy_button)</label>
           <label>Übersetzungs-Agent (agent)<br>
-            <select class="cfg-agent" style="width:100%">${agentOpts}</select>
-            <span class="cfg-agentfree-row" style="display:${(!agentInList && c.agent) || c.agent === "__free__" ? "" : "none"}">
+            <select class="cfg-agent" style="width:100%">${X.agentOpts}</select>
+            <span class="cfg-agentfree-row" style="display:${(!X.agentInList && c.agent) || c.agent === "__free__" ? "" : "none"}">
               <input class="cfg-agentfree" type="text" style="width:100%;margin-top:4px"
-                value="${opbEsc(unknownAgent)}" placeholder="conversation.mein_agent">
+                value="${opbEsc(X.unknownAgent)}" placeholder="conversation.mein_agent">
             </span>
             <small style="opacity:.7">ACHTUNG: MUSS eine Conversation-Agent-Entity sein
             (Domain conversation, z. B. conversation.gemma3fix / die "Ollama Conversation"-Entity).
@@ -2780,35 +3811,82 @@ class OpbConfigForm extends HTMLElement {
             (NICHT die "Ollama AI Task"!). Leer = System-Standard-Assistent.
             Ein unbekannter Wert wird als Freitext angezeigt.</small></label>
         </div>`;
-      const self = this;
-      const emit = () => self._emit();
-      this.querySelectorAll("input, select").forEach((el) => {
-        el.addEventListener("input", emit);
-        el.addEventListener("change", emit);
-      });
-      // "Freier Text…" blendet das Freitextfeld ein
-      const agentSel = this.querySelector(".cfg-agent");
-      agentSel.addEventListener("change", () => {
-        const row = this.querySelector(".cfg-agentfree-row");
-        const free = this.querySelector(".cfg-agentfree");
-        if (agentSel.value === "__free__") {
-          row.style.display = "";
-          if (!free.value) free.focus();
-        } else {
-          row.style.display = "none";
-        }
-      });
-      // v6: Fokus + Selektion WIEDERHERSTELLEN (nach echtem Re-Render)
-      if (focusSel) {
-        const el = this.querySelector(focusSel);
-        if (el) {
-          el.focus();
-          try { el.setSelectionRange(selStart, selEnd); } catch (e) {}
-        }
-      }
-    } catch (e) {
-      console.error("[openplantbook] Editor _render() fehlgeschlagen:", e);
-    }
+  }
+
+  /* v6.2: Formular-Inhalt der PFLANZEN-KARTE (nur Plant-Optionen) */
+  _plantFormHtml(c, X) {
+    const num = X.num;
+    const mode = opbPlantMode(c);
+    const sel = (v) => (v ? " selected" : "");
+    return `
+        <div class="opb-cfg" style="display:flex;flex-direction:column;gap:12px;padding:4px 0;color:inherit">
+          <label>Art (species – PFLICHT)<br>
+            <input class="cfg-species" type="text" style="width:100%" value="${opbEsc(c.species || "")}" placeholder="monstera deliciosa">
+            <small style="opacity:.7">pid exakt wie in den Suchergebnissen. Im Random-Modus
+            (plant_mode) dient species nur als Fallback und als Namensraum-Zuordnung
+            (State pro Karten-Config).</small></label>
+          <label>Titel<br>
+            <input class="cfg-title" type="text" style="width:100%" value="${opbEsc(c.title || "")}">
+            <small style="opacity:.7">Anzeigename-Default. Im fixed-Modus gilt der Titel wie
+            eine Umbenennung (renamed); im Random-Modus wird er NICHT auf die gerollte
+            Pflanze angewendet.</small></label>
+          <label>Bildhöhe in Pixel (image_height)<br>
+            <input class="cfg-imheight" type="number" style="width:100%" value="${num(c.image_height)}" placeholder="160"></label>
+          <label>Anzeigesprache (language)<br>
+            <select class="cfg-lang" style="width:100%">${X.langOpts}</select>
+            ${X.savedWarn}${X.langNote}</label>
+          <label>Modus (plant_mode)<br>
+            <select class="cfg-plantmode" style="width:100%">
+              <option value="fixed"${sel(mode === "fixed")}>fixed – feste Pflanze (species)</option>
+              <option value="daily"${sel(mode === "daily")}>daily – Pflanze des Tages</option>
+              <option value="interval"${sel(mode === "interval")}>interval – alle X Stunden</option>
+              <option value="every_load"${sel(mode === "every_load")}>every_load – bei jedem (Neu-)Load</option>
+            </select>
+            <small style="opacity:.7">Random-Modus: gewichteter Zufallsbuchstabe (GBIF-
+            Gattungsstatistik aus data/letter-frequencies.json) → Suche → Eintrag wählen
+            → Bibliotheksaufbau. Hinweis API: die Integration cached 24 h, aber JEDE neue
+            Art = neuer API-Call → Rate-Limit beachten. fixed = bisheriges Verhalten (Default).</small></label>
+          <span class="cfg-interval-row" style="display:${mode === "interval" ? "block" : "none"}">
+            <label>Intervall in Stunden (interval_hours)<br>
+              <input class="cfg-interval" type="number" style="width:100%" value="${num(c.interval_hours)}" placeholder="24">
+              <small style="opacity:.7">Nur bei plant_mode: interval. Default 24.</small></label></span>
+          <span class="cfg-minroll-row" style="display:${mode === "every_load" ? "block" : "none"}">
+            <label>Mindestabstand in Minuten (min_roll_minutes)<br>
+              <input class="cfg-minroll" type="number" style="width:100%" value="${num(c.min_roll_minutes)}" placeholder="10">
+              <small style="opacity:.7">Nur bei plant_mode: every_load. Verhindert Mehrfach-
+              Rolls bei engem Takt / Element-Neubau. Default 10.</small></label></span>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input class="cfg-autotrans" type="checkbox" ${c.auto_translate ? "checked" : ""}>
+            Nach jedem Roll übersetzen (auto_translate)</label>
+          <small style="opacity:.7;display:block;margin-top:-8px">ACHTUNG: verbraucht LLM-Tokens
+            (Hintergrund-Übersetzung der UI-Sprache nach jedem Roll).</small>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input class="cfg-modaltr" type="checkbox" ${c.translate_auto ? "checked" : ""}>
+            Im Info-Fenster automatisch übersetzen (translate_auto)</label>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input class="cfg-showtr" type="checkbox" ${c.show_translate !== false ? "checked" : ""}>
+            Übersetzen-Button im Info-Fenster anzeigen (show_translate)</label>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input class="cfg-showl" type="checkbox" ${c.show_lang_selector !== false ? "checked" : ""}>
+            Sprachwahl auf der Karte anzeigen (show_lang_selector)</label>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input class="cfg-showr" type="checkbox" ${c.show_image_refresh !== false ? "checked" : ""}>
+            ⟳-Knopf „Pflanzendaten aktualisieren" anzeigen (show_image_refresh)</label>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input class="cfg-showc" type="checkbox" ${c.show_copy_button !== false ? "checked" : ""}>
+            Kopieren-Button im Info-Fenster anzeigen (show_copy_button)</label>
+          <label>Übersetzungs-Agent (agent)<br>
+            <select class="cfg-agent" style="width:100%">${X.agentOpts}</select>
+            <span class="cfg-agentfree-row" style="display:${(!X.agentInList && c.agent) || c.agent === "__free__" ? "" : "none"}">
+              <input class="cfg-agentfree" type="text" style="width:100%;margin-top:4px"
+                value="${opbEsc(X.unknownAgent)}" placeholder="conversation.mein_agent">
+            </span>
+            <small style="opacity:.7">ACHTUNG: MUSS eine Conversation-Agent-Entity sein
+            (Domain conversation, z. B. conversation.gemma3fix / die "Ollama Conversation"-Entity).
+            conversation/process akzeptiert KEINE reinen LLM-/AI-Task-Entities
+            (NICHT die "Ollama AI Task"!). Leer = System-Standard-Assistent.
+            Ein unbekannter Wert wird als Freitext angezeigt.</small></label>
+        </div>`;
   }
 
   /* Felder sammeln → config-changed dispatchen (HA speichert dann).
@@ -2816,7 +3894,11 @@ class OpbConfigForm extends HTMLElement {
      (Object.assign({}, this._config)) – dadurch bleiben `type` und unbekannte
      Keys (auch künftige) IMMER erhalten; Formularfelder überschreiben/
      löschen einzeln; leere Felder entfernen den Key. try/catch schützt
-     den Dialog. */
+     den Dialog.
+     v6.2: zweigeteilt nach Kartentyp – die plant-card emittiert ihre eigenen
+     Keys (species, plant_mode, …), die wiki-card ihre (cache_days, …).
+     Fremdfelder der jeweils anderen Karte bleiben via Basis erhalten; alle
+     neuen Keys überleben den Reload (YAML↔UI-Round-Trip). */
   _emit() {
     try {
       const c = Object.assign({}, this._config); // WICHTIG: Basis = aktuelle Config
@@ -2825,30 +3907,64 @@ class OpbConfigForm extends HTMLElement {
         if (val !== "" && val !== null && val !== undefined) c[key] = val;
         else delete c[key]; // Feld geleert (z. B. Backspace) → Key raus
       };
-      setOrDel("title", g(".cfg-title").value.trim());
-      setOrDel("species_helper", g(".cfg-helper").value.trim());
-      c.language = g(".cfg-lang").value;
-      const n = (sel) => {
-        const v = parseInt(g(sel).value, 10);
-        return Number.isFinite(v) ? v : undefined;
-      };
-      setOrDel("cache_days", n(".cfg-cache"));
-      setOrDel("history_max", n(".cfg-histmax"));
-      setOrDel("query_min_len", n(".cfg-minlen"));
-      setOrDel("library_refresh_days", n(".cfg-libdays"));
-      // library_langs: Komma-/Leerzeichen-Liste → YAML-Liste [de, ru]
-      const raw = g(".cfg-liblangs").value.trim();
-      if (raw) {
-        const uniq = [];
-        raw.split(/[,\s]+/).map((s) => s.toLowerCase()).forEach((s) => {
-          if (OPB_LANG_NAMES[s] && uniq.indexOf(s) < 0) uniq.push(s);
-        });
-        if (uniq.length) c.library_langs = uniq;
-        else delete c.library_langs;
+      if (this._isPlantForm) {
+        // ── plant-card ──
+        setOrDel("species", g(".cfg-species").value.trim());
+        setOrDel("title", g(".cfg-title").value.trim());
+        const ih = parseInt(g(".cfg-imheight").value, 10);
+        if (Number.isFinite(ih) && ih > 0) c.image_height = ih;
+        else delete c.image_height;
+        c.language = g(".cfg-lang").value;
+        const mode = g(".cfg-plantmode").value;
+        c.plant_mode = mode;
+        if (mode === "interval") {
+          const v = parseFloat(g(".cfg-interval").value);
+          if (Number.isFinite(v) && v > 0) c.interval_hours = v;
+          else delete c.interval_hours;
+        } else {
+          delete c.interval_hours; // nur bei plant_mode=interval
+        }
+        if (mode === "every_load") {
+          const v = parseInt(g(".cfg-minroll").value, 10);
+          if (Number.isFinite(v) && v >= 0) c.min_roll_minutes = v;
+          else delete c.min_roll_minutes;
+        } else {
+          delete c.min_roll_minutes; // nur bei plant_mode=every_load
+        }
+        c.auto_translate = !!g(".cfg-autotrans").checked;
+        c.translate_auto = !!g(".cfg-modaltr").checked;
+        c.show_translate = !!g(".cfg-showtr").checked;
+        c.show_lang_selector = !!g(".cfg-showl").checked;
+        c.show_image_refresh = !!g(".cfg-showr").checked;
+        c.show_copy_button = !!g(".cfg-showc").checked;
       } else {
-        delete c.library_langs;
+        // ── wiki-card ──
+        setOrDel("title", g(".cfg-title").value.trim());
+        setOrDel("species_helper", g(".cfg-helper").value.trim());
+        c.language = g(".cfg-lang").value;
+        const n = (sel) => {
+          const v = parseInt(g(sel).value, 10);
+          return Number.isFinite(v) ? v : undefined;
+        };
+        setOrDel("cache_days", n(".cfg-cache"));
+        setOrDel("history_max", n(".cfg-histmax"));
+        setOrDel("query_min_len", n(".cfg-minlen"));
+        setOrDel("library_refresh_days", n(".cfg-libdays"));
+        // library_langs: Komma-/Leerzeichen-Liste → YAML-Liste [de, ru]
+        const raw = g(".cfg-liblangs").value.trim();
+        if (raw) {
+          const uniq = [];
+          raw.split(/[,\s]+/).map((s) => s.toLowerCase()).forEach((s) => {
+            if (OPB_LANG_NAMES[s] && uniq.indexOf(s) < 0) uniq.push(s);
+          });
+          if (uniq.length) c.library_langs = uniq;
+          else delete c.library_langs;
+        } else {
+          delete c.library_langs;
+        }
+        c.translate_auto = !!g(".cfg-trauto").checked;
+        c.show_copy_button = !!g(".cfg-showc").checked;
       }
-      c.translate_auto = !!g(".cfg-trauto").checked;
       // agent: Auswahl (leer = System-Default) oder Freitext
       let agent = g(".cfg-agent").value;
       if (agent === "__free__") agent = g(".cfg-agentfree").value.trim();
@@ -2857,7 +3973,11 @@ class OpbConfigForm extends HTMLElement {
       delete c.initial_query;
       // v6 CRASH-FIX: `type` muss IMMER im Event sein, sonst bekommt der
       // HA-Dashboard-Dialog eine ungültige Karten-Config (YAML-Fallback).
-      if (!c.type) c.type = "custom:openplantbook-wiki-card";
+      if (!c.type) {
+        c.type = this._isPlantForm
+          ? "custom:openplantbook-plant-card"
+          : "custom:openplantbook-wiki-card";
+      }
       this._config = c;
       // v6 Render-Guard: Signatur der gesendeten Config merken – kommt sie
       // unverändert von HA zurück, wird NICHT neu gerendert (Focus bleibt).
@@ -2880,11 +4000,11 @@ window.customCards.push(
   { type: "openplantbook-wiki-card", name: "OpenPlantbook Wiki", preview: true,
     description: "Mini-Wiki: Suchen, Details, Verlauf, Favoriten, Bibliothek 🌱 (Lokal-Suche), KI-Übersetzung + Volkssnamen" },
   { type: "openplantbook-plant-card", name: "OpenPlantbook Pflanze",
-    description: "Pflanzenkarte – Klick öffnet ein Info-Fenster mit Pflegehinweisen (± Übersetzung) und legt einen Bibliotheks-Eintrag an" },
+    description: "Pflanzenkarte – Klick öffnet ein Info-Fenster mit Pflegehinweisen (± Übersetzung) + Kopieren-Button und legt einen Bibliotheks-Eintrag an; optional Random-Modus (Pflanze des Tages / Intervall / jeder Load)" },
 );
-/* Diagnose-Marker (v6): In der Browser-Konsole `window.__openplantbookVersion`
-   prüfen – muss "6.1" sein. Steht dort undefined/6.0/5.2 (oder fehlt der
-   Log "v6.1 geladen"), dann lädt HA noch ein ALTES Resource bzw. der Browser-Cache
+/* Diagnose-Marker (v6.2): In der Browser-Konsole `window.__openplantbookVersion`
+   prüfen – muss "6.2.0" sein. Steht dort undefined/6.1/6.0/5.2 (oder fehlt der
+   Log "v6.2.0 geladen"), dann lädt HA noch ein ALTES Resource bzw. der Browser-Cache
    liefert eines → Resource austauschen + Hardrefresh. */
 window.__openplantbookVersion = OPB_VERSION;
-console.info("%c OpenPlantbook-Wiki-Cards v6.1 geladen ", "color:#4caf50;font-weight:bold");
+console.info("%c OpenPlantbook-Wiki-Cards v6.2.0 geladen ", "color:#4caf50;font-weight:bold");

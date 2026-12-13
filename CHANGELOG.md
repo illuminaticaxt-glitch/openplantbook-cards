@@ -1,6 +1,87 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2
+
+## ✨ v6.2 (Teilübersetzungs-Fix + Sprach-UX + Kopier-Button + Random-Modus)
+
+### 🔧 BUGFIX „Teilübersetzung bleibt hängen“ (Hauptbug)
+- **Ursache:** LLM-Antworten, die NUR `common_names` lieferten (ohne Care-
+  felder), galten trotzdem als „fertig“: `opbStoreTranslation` cachete
+  `translations[key]` nur bei nicht-leerem `result.map`, `names` aber IMMER
+  → das Ergebnis galt als fresh, `opbEnsureNamesBackground` übersprang (names
+  frisch), das Render fiel auf `care[k]` (EN) zurück – auch nach mehrfachem
+  Übersetzen.
+- **Fix:** Translationseinträge können jetzt `{ts,map,partial:true,missing:[…]}`
+  sein (KEINE eigene Cache-Sektion – das Flag sitzt am Eintrag; abwärtskompatibel:
+  ohne Flag = komplett). Die Care-UI zeigt „Übersetzung unvollständig (fehlt: …)“.
+  Übersetzen-Button UND ⟳-Force verwerfen einen Partial-Cache nicht, sondern
+  fordern NUR die fehlenden Care-Felder nach (Stufe 2 gezielt,
+  `opbCompleteTranslation`). `opbEnsureNamesBackground` überspringt bei
+  names-frisch + fehlender/teilweiser Übersetzung nicht mehr still (Auto-
+  Completion nur wenn `translate_auto`; manueller Button immer). Die Migration
+  erkennt alte Defekt-Einträge (names frisch, translations leer/teil) beim
+  Laden und macht sie sichtbar/reparierbar. Cache-Keys der Übersetzung nutzen
+  nur die aufgelöste Sprache (nie „auto“). Der Render-Guard blockiert das
+  Speichern von Übersetzungen NIEMALS (Round-Trip getestet).
+
+### 🌐 Sprachwahl-UX („Config stand auf auto, UI zeigte RU“)
+- Die effektive Sprache ist jetzt sichtbar: Dropdown-Option „⚙ Config folgen (XX)“
+  (löscht die gespeicherte Laufzeit-Wahl → `language` aus Config/YAML wirkt
+  wieder), „🌐 Auto (XX)“ zeigt die Auflösung. Titel des Dropdowns + Editor
+  erklären die Priorität: **gespeicherte Wahl > language (Config) > auto >
+  Systemsprache (→ en)**.
+- Der Editor warnt, wenn im Browser eine Laufzeit-Wahl gespeichert ist.
+  Sonst unverändert.
+
+### 📋 Kopier-Button (grün, rechteckig, Kleinschrift)
+- Neben dem Übersetzen-Button in Wiki-Detailansicht UND Modal (gleiche
+  Designsprache wie der Translate-Button, reines CSS, keine Icon-Dateien).
+  Kopiert EINEN Plaintext-Block (UTF-8, pastebar in jeden Texteditor/Notiz-
+  Chat): Anzeigename (botanischer Name), gewöhnliche Namen, Pflege mit
+  Sprachangabe (übersetzt wenn vorhanden, sonst Original), Optimale
+  Bedingungen (min–max + Einheit je Messwert), Bild als URL-Textzeile,
+  Quelle + Datum + Sprache.
+- **Insecure Context** (HA auf `http://192.168.x.x`): `navigator.clipboard`-
+  Prüfung + Fallback über verstecktes `<textarea>` +
+  `document.execCommand('copy')`. Feedback ~2 s („✓ Kopiert“), Fehler werden
+  sichtbar (nie stillschweigend). Keine API-Calls (liest Cache/Entitäts-States).
+- Config: `show_copy_button` (Default `true`).
+
+### 🎲 Random-Modus für `openplantbook-plant-card` (alles Opt-in)
+- Neue Config-Keys: `plant_mode` (`fixed`|`daily`|`interval`|`every_load`,
+  Default `fixed` = bisheriges Verhalten), `interval_hours` (Default 24),
+  `min_roll_minutes` (Default 10, nur every_load), `auto_translate` (Default
+  `false` – **verbraucht LLM-Tokens**), `show_translate`,
+  `show_lang_selector`, `show_image_refresh` (alle Default `true`).
+- Algorithmus: gewichteter Zufallsbuchstabe (`data/letter-frequencies.json` –
+  GBIF-Gattungsstatistik, 3800 von 72827 Plantae-Gattungen; Top: C/P/S/A) →
+  Suche über den bestehenden Such-Pfad → 0 Treffer: bis zu 3 weitere
+  Buchstaben-Versuche → Eintrag wählen (len≤2: History übersprungen; Index
+  IMMER < len) → History (letzte ~20 pids in `roll_history`, frische werden
+  bevorzugt – so wächst die eigene Bibliothek) → `opbLibraryUpsert`.
+- Roll-Timing/State: `daily` rollt bei Kalendertags-Wechsel, `interval` nach
+  X Stunden, `every_load` NUR bei echtem (Neu-)Load (Modul-Flag +
+  `min_roll_minutes`-Abstand – nie bei jedem hass-Tick). State pro
+  Karten-Config namespaced (`opb_plantcard_state`) – zwei Plant-Cards
+  überschreiben sich nicht. `fixed`: kein Roll, keine State-Writes.
+- **API-Hinweis:** Die Integration cached 24 h, aber jede neue Art = neuer
+  API-Call → Rate-Limit beachten (Editor-Hinweis).
+- Plant-Karte hat jetzt einen eigenen visuellen Editor (getConfigElement);
+  der Editor zeigt pro Kartentyp nur dessen Optionen. Alle neuen Keys
+  überleben den Reload (YAML↔UI-Round-Trip).
+
+### 📦 Sonstiges
+- Version 6.2.0 (`OPB_VERSION` + `window.__openplantbookVersion`).
+- Cache-Änderungen → idempotente Migration (bestehende v2-Daten laufen
+  weiter; Cache-Key unverändert).
+- Alle neuen Strings i18n in allen 7 Sprachen (`copy`, `copied`, `copyFail`,
+  `translatePartial`, `followConfig`, `langPriority`, `picking`,
+  `plantRefresh`, `optimal`, `fetched`, `langWord`, `imgWord`, `source`).
+- Harness `tests/test-v6-standalone.html` erweitert → **130/130 OK** (u. a.
+  Copy + execCommand-Fallback, Gewichtungsfunktion, Index-Cap, Roll-History,
+  partial-Migration, Partial-Flow-Akzeptanztest, Roll-Flow, Sprach-UX,
+  Plant-Editor-Round-Trip, Render-Guard).
+- Keine neuen Dependencies, kein Build-Step (eine JS-Datei).
 
 ## 🔧 v6.1 (Follow-up: Editor-Focus bleibt endlich drin)
 - **Ursache 3 des „wackeligen“ Einstellungs-Menüs gefunden:** `set hass()`

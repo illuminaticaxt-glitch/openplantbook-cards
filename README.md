@@ -7,7 +7,9 @@
 Two polished Lovelace cards for the [OpenPlantbook](https://open.plantbook.io/) plant database —
 a **mini wiki** with search, detail view, history, favorites and a personal plant
 **library 🌱** with local-first search and optional AI translation, plus a
-**static plant card** that opens a care modal on click.
+**plant card** that opens a care modal on click — since v6.2 optionally with a
+**random plant mode** (plant of the day / interval / every load) and a 📋
+**copy button** that pastes the whole plant as one plaintext block.
 
 Single-file JavaScript · no dependencies · no build step · no server · no API key
 in the frontend · works fully offline with cached data.
@@ -38,10 +40,27 @@ in the frontend · works fully offline with cached data.
   - `/no_think` hard-wired in both prompts (no reasoning loops on Qwen3 & co.)
   - translation caching per plant+language, ⟳ "translate again" force button
     for corrupted cache entries
+  - **partial-safe (v6.2):** if the model only returns common names (no care
+    texts), the entry is marked `partial` and the care area shows "Translation
+    incomplete (missing: …)" — the translate button (and ⟳) then request ONLY
+    the missing fields instead of discarding everything
   - `translate_auto` opt-in
 - 🌐 **UI language**: `auto | ru | de | zh | en | fr | es | pt`, runtime
   dropdown, persisted in the browser. The plant display name follows the UI
   language without reload (renamed entries stay sacred).
+  **Language priority (v6.2): saved choice (dropdown) > `language` (config) >
+  `auto` > system language (→ en).** The dropdown makes this visible:
+  "⚙ Follow config (DE)" deletes the saved runtime choice so the config value
+  takes effect again; "🌐 Auto (DE)" shows the resolved language. The editor
+  warns when a runtime choice is stored in the browser.
+- 📋 **Copy button (v6.2)**: copies the plant as ONE plaintext block (UTF-8,
+  pasteable into any text editor/note chat): display name (botanical), common
+  names, care texts with language note (translated when available, otherwise
+  original), optimal conditions (min–max + unit per measurement), image as a
+  URL text line, source + date + language. Works in insecure contexts
+  (`http://192.168.x.x`) via a `document.execCommand('copy')` fallback with
+  visible feedback ("✓ Copied"). No API calls. Config: `show_copy_button`
+  (default on).
 - 🗑 **Data-cache clear button** (searches, translations, names — user data
   untouched), two-stage confirmation
 - 🎛 **Visual editor** (config form with German help texts, agent dropdown
@@ -49,11 +68,20 @@ in the frontend · works fully offline with cached data.
 - ⚡ **Caching** in browser localStorage (search results, translations, names)
   — saves API calls and LLM tokens
 
-### 2. `custom:openplantbook-plant-card` — Static plant card
+### 2. `custom:openplantbook-plant-card` — Plant card
 - Image + title, click opens a modal with description and care tips
-  (± AI translation, same code path as the wiki card)
-- Clicking also creates a library entry; the card title becomes the editable
-  display-name default
+  (± AI translation, same code path as the wiki card) plus the 📋 copy button
+- Clicking also creates a library entry; in `fixed` mode the card title
+  becomes the editable display-name default
+- 🎲 **Random mode (v6.2, opt-in):** `plant_mode: daily | interval |
+  every_load` rolls a plant using weighted random letters (botanical genus
+  letter statistics from the GBIF dataset, `data/letter-frequencies.json`)
+  via the existing search path — with roll history (last ~20 pids, fresh
+  entries preferred), a library entry per roll and state namespaced per card
+  config (two plant cards never overwrite each other). `fixed` (default) =
+  the previous behavior: no roll, no state writes.
+  **Note:** `auto_translate` consumes LLM tokens, and every new species =
+  one new API call (the integration caches 24 h) — mind the rate limit.
 
 ---
 
@@ -100,8 +128,8 @@ in the frontend · works fully offline with cached data.
 
 ### Verify the loaded version
 Browser console: `window.__openplantbookVersion` must show the current version
-(e.g. `"6.1"`), and the console must print
-`OpenPlantbook-Wiki-Cards v6.1 geladen`.
+(e.g. `"6.2.0"`), and the console must print
+`OpenPlantbook-Wiki-Cards v6.2.0 geladen`.
 
 ---
 
@@ -121,13 +149,14 @@ library_refresh_days: 30
 library_langs: [de, ru]
 agent: conversation.gemma3fix
 translate_auto: false
+show_copy_button: true
 ```
 
 | Option | Default | Description |
 |---|---|---|
 | `title` | `Pflanzen-Wiki` | Free card title |
 | `species_helper` | – | e.g. `input_text.pflanze` — open an external plant on click (value is treated like a search-result click → also lands in the library) |
-| `language` | `auto` | `auto \| ru \| de \| zh \| en \| fr \| es \| pt`. Only the DEFAULT — the runtime dropdown selection wins and is stored in the browser (`opb_wiki_lang`) |
+| `language` | `auto` | `auto \| ru \| de \| zh \| en \| fr \| es \| pt`. Only the DEFAULT. Priority (v6.2): **saved runtime choice > `language` (here) > `auto` > system language (→ en)**. The runtime choice is stored in the browser (`opb_wiki_lang`); "⚙ Follow config" in the card dropdown deletes it so this value takes effect again |
 | `cache_days` | `30` | Data cache in days. Applies ONLY to searches, translations and names. `-1` = never expire, `0` = data cache off. Favorites, history and library are USER DATA and are never deleted by `cache_days` |
 | `history_max` | `30` | Max search terms in history. `0`/`-1` = unlimited (visual limit 200 + scroll) |
 | `query_min_len` | `3` | Search terms enter history only if at least this long AND the search returned `count > 0`. `0` = no length check |
@@ -135,6 +164,7 @@ translate_auto: false
 | `library_langs` | – | Power users: YAML list of extra languages. Translation + common names are generated for EACH listed language in the background — one LLM request per language (costs tokens!). Valid: `ru de zh en fr es pt` |
 | `agent` | system assistant | MUST be a conversation agent entity (domain `conversation`, e.g. an "Ollama Conversation" entity — NOT an "AI Task" entity!). `conversation/process` accepts no plain LLM/AI-task entities |
 | `translate_auto` | `false` | Auto-translate care texts in detail/modal view when translatable |
+| `show_copy_button` | `true` | Show the 📋 copy button in detail view/modal (copies one plaintext block; `execCommand` fallback for insecure contexts) |
 
 > **Removed in v6:** `initial_query` (prefilled start search). Existing cards
 > with `initial_query` keep working: the field is silently ignored (no error,
@@ -150,14 +180,35 @@ image_height: 160
 language: auto
 agent: conversation.gemma3fix
 translate_auto: true
+# v6.2 random mode (all opt-in, defaults = previous behavior):
+plant_mode: fixed          # fixed | daily | interval | every_load
+interval_hours: 24        # only with plant_mode: interval
+min_roll_minutes: 10      # only with plant_mode: every_load
+auto_translate: false     # translate after each roll – consumes LLM tokens!
+show_translate: true
+show_lang_selector: true
+show_image_refresh: true
+show_copy_button: true
 ```
 
 | Option | Default | Description |
 |---|---|---|
-| `species` | **required** | pid exactly as in the search results |
-| `title` | species | Used as editable display-name default in the library (counts as a user choice → `renamed` marker) |
+| `species` | **required** | pid exactly as in the search results. In random mode it serves only as fallback and as config identity |
+| `title` | species | Display-name default. In `fixed` mode it counts as a user choice (→ `renamed` marker); in random mode it is NOT applied to the rolled plant |
 | `image_height` | `160` | Image height in px |
 | `language` / `agent` / `translate_auto` | – | As in the wiki card; affects the modal |
+| `plant_mode` | `fixed` | `fixed` = previous behavior (no roll, no state writes) · `daily` = re-roll on calendar-day change · `interval` = re-roll after X hours · `every_load` = roll only on a real (re)load (module flag + `min_roll_minutes` gap — never on every hass tick). The rolled plant lands in the library; roll history (last ~20 pids) prefers fresh species |
+| `interval_hours` | `24` | Only with `plant_mode: interval` |
+| `min_roll_minutes` | `10` | Only with `plant_mode: every_load`; minimum gap between two rolls |
+| `auto_translate` | `false` | Trigger a translation of the UI language after each roll — **consumes LLM tokens** |
+| `show_translate` | `true` | 🤖 translate button visible in the modal |
+| `show_lang_selector` | `true` | Language dropdown on the card |
+| `show_image_refresh` | `true` | ⟳ "refresh plant data" button on the card |
+| `show_copy_button` | `true` | 📋 copy button visible in the modal |
+
+> **API note:** the integration caches results for 24 h, but every NEW species
+> triggered by a roll = one new API call — mind the OpenPlantbook rate limit
+> when using aggressive random modes (`every_load`, short intervals).
 
 ---
 
@@ -167,8 +218,9 @@ Everything lives in your browser's localStorage:
 
 | Key | Content |
 |---|---|
-| `opb_wiki_cache_v2` | `searches` + `translations` + `names` (data caches, expire via `cache_days` / 🗑 button) **and** `library` + `favorites` + `history` (user data, never auto-deleted) |
-| `opb_wiki_lang` | Persisted runtime language selection |
+| `opb_wiki_cache_v2` | `searches` + `translations` + `names` (data caches, expire via `cache_days` / 🗑 button) **and** `library` + `favorites` + `history` (user data, never auto-deleted) + `roll_history` (v6.2: last ~20 rolled pids, random mode) |
+| `opb_wiki_lang` | Persisted runtime language selection (deleted by "⚙ Follow config" in the card dropdown) |
+| `opb_plantcard_state` | v6.2: roll state of the plant card PER card config (`opb_plantcard_state`, namespaced by config signature — two cards never overwrite each other) |
 
 No server, no API key, no telemetry. The only outbound calls are the standard
 Home Assistant ones: `openplantbook.search`/`get` via the integration and
@@ -187,6 +239,7 @@ updates; cache key unchanged since v2 schema).
 | `window.__openplantbookVersion` shows an old value | Browser cache or duplicate resource → swap resource + Strg+Shift+R |
 | Console warns *"bereits registriert"* | Two resources with the same card name — remove the old one |
 | Translation fails | Check the agent: must be a `conversation.*` entity. The console logs the concrete failure cause (stage 1 JSON vs stage 2 line format) |
+| Care area says "Translation incomplete (missing: …)" | The model only delivered part of the fields. Click 🤖 Translate again: ONLY the missing fields are requested (existing ones are kept, no full re-translation). Old broken entries from ≤ v6.1 are recognized and repaired by the migration on load |
 | Search finds nothing | Verify the integration (entity `openplantbook.search_result` exists, integration configured) |
 
 ---
@@ -202,9 +255,14 @@ tests/test-v6-standalone.html
 
 Open it in any browser — it embeds the card code, stubs the Home Assistant
 API (`hass`, `callWS`, `callService`) and seeds the cache, then runs the full
-test suite into `<pre id="results">` (editor round-trip, focus stability,
-display-name language switching, common-names search, force translation,
-cache clearing, `initial_query` removal).
+test suite into `<pre id="results">`. v6.2: **130/130 OK** — editor
+round-trip, focus stability, display-name language switching, common-names
+search, force translation, cache clearing, `initial_query` removal, plus
+v6.2: copy block + `execCommand` fallback, letter-weighting function, index
+cap, roll history, partial migration, partial-flow acceptance test (RU names
++ EN care → one click → fully RU, exactly one request), roll flow (daily/
+fixed/zero-hit fallback, namespaced state), language UX ("⚙ Follow config"),
+plant-card editor round-trip and the render-guard round-trip.
 
 ---
 
