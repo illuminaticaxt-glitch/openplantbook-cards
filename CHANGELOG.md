@@ -1,6 +1,50 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0 → v6.4.0
+
+## ✨ v6.4.0 (Care-Text-Injector für Olen's Flower-Cards)
+
+### 🌐 Care-Text-Injector (`openplantbook-care-injector.js`, NEU)
+- **Übersetzt die Pflegehinweise von Olen's Flower-Cards** (`flower-card`,
+  `flower-care-card`, `flower-care-agenda` aus homeassistant-plant) **im
+  Browser**: die `care_*`-Attribute der Pflanzen-Entitäten werden beim LESEN
+  übersetzt. Kein Fork seiner Integration/Karte, keine Eingriffe ins Backend –
+  der originale Entitäts-State bleibt Englisch (Automations, Historie und
+  Logbuch bleiben unberührt).
+- **Hintergrund:** Die OpenPlantbook-API übersetzt per `lang`-Parameter nur die
+  Volkssnamen (`alias`) – Care-Texte kommen immer in DB-Sprache (i. d. R.
+  Englisch), und öffentliche Pflanzen sind upstream nicht editierbar
+  (`plant/update` klont sie ins eigene Profil). Ein Sprachwechsel der
+  Pflegehinweise ist also weder in der Karte, noch in der Integration, noch in
+  der API möglich – deshalb Injection auf State-Ebene.
+- **Gemeinsamer Übersetzungs-Cache:** Was in der Wiki-Karte übersetzt wird
+  (KI/Cache), erscheint sofort in den Flower-Cards – und umgekehrt: KI-
+  Übersetzungen des Injectors landen in derselben Cache-Sektion
+  (`opb_wiki_cache_v2` → `translations`, `partial`/`missing`-kompatibel zur
+  Wiki-Karten-Migration). propagation in Echtzeit über `setItem`-Hook +
+  30-s-Polling als Fallback.
+- **KI-Übersetzung (optional):** `conversation/process` mit dem zweistufigen
+  Toleranz-Ansatz der Wiki-Karte (Stufe 1 JSON → Stufe 2 Zeilenformat,
+  `/no_think` fest im Prompt, keine Sampling-Parameter), In-Flight-
+  Deduplizierung + 15-Minuten-Cooldown bei Fehlern.
+- **Offline-Wörterbuch:** `dictionary` (Exakt-Treffer mit case-insensitivem
+  Fallback) – als Community-Startpaket teilbar.
+- **Sprache:** folgt der Wiki-Karte mit derselben Priorität (gespeicherte
+  Dropdown-Wahl `opb_wiki_lang` > Config `language` > System) – Sprachwechsel
+  wirken ohne Neuladen (Klon-Cache wird bei Sprachwechsel invalidiert).
+- **Integration in die Wiki-Karte:** Neue Option `inject_translations`
+  (Default an; Opt-out per YAML/Editor-Checkbox) – die Wiki-Karte lädt die
+  Injector-Datei aus dem eigenen Repo-Ordner (Wiki- UND Plant-Karte) und
+  installiert sie. Stellenbetrieb ohne Wiki-Karte: Resource einbinden +
+  `type: custom:openplantbook-care-injector` (kleiner Status-Chip, optional
+  `show_status: false`).
+- **Robustheit:** Passthrough-Proxy (nicht übersetzbare States → originales
+  Objekt, referenzstabil), jede Übersetzung in try/catch (kann nie die Karte
+  brechen), `hass.states`-Ersetzung durch das Frontend wird abgefangen,
+  `window.__openplantbookCareInjector.uninstall()` macht alles rückgängig.
+  Verifiziert mit einem 28-Test-Fall-Harness (Headless-Browser): Passthrough,
+  Wörterbuch, Cache-Pfad, Hook-Propagation, KI-Pfad (partial/missing),
+  Re-Render-Nudge, Sprach-Priorität, States-Ersetzung, Uninstall.
 
 ## ✨ v6.3.0 (Sprach-Semantik final, Fehler-Toleranz, show_care, Translate-Fixes)
 

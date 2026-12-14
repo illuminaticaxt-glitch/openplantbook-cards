@@ -12,6 +12,18 @@
  * Voraussetzung: Integration Olen/home-assistant-openplantbook
  * (Services openplantbook.search / openplantbook.get)
  *
+ * ── NEU in v6.4 ────────────────────────────────────────────────────────
+ * • CARE-TEXT-INJECTOR FÜR OLEN'S FLOWER-CARDS (inject_translations,
+ *   Opt-out): Die Wiki-Karte lädt openplantbook-care-injector.js (gleiches
+ *   HACS-Repo) und übersetzt damit die Pflegehinweise (care_*-Attribute)
+ *   von Olen's flower-card / flower-care-card / flower-care-agenda IM
+ *   BROWSER – ohne Fork seiner Integration/Karte. Übersetzungsquellen:
+ *   dictionary (offline), die GEMEINSAME Wiki-Übersetzung (was hier
+ *   übersetzt wird, erscheint in den Flower-Cards – und umgekehrt) und
+ *   optional KI (translate_auto). Die Sprache folgt der Wiki-Karte inkl.
+ *   Laufzeit-Dropdown. Steckbrief + Betrieb ohne Wiki-Karte: Header der
+ *   Injector-Datei bzw. README-Abschnitt „Care-Text-Injector".
+ *
  * ── NEU in v6.3 ────────────────────────────────────────────────────────
  * • SPRACH-SEMANTIK FINAL:
  *   – Auto-Option heißt nur noch „🌐 Auto“ (Suffix „(DE)“ entfällt – Karte
@@ -332,6 +344,11 @@
  *                                        Ohne Angabe antwortet der System-Assistent.)
  *   translate_auto: false                (optional: Care-Texte im Detail-/Modal-View
  *                                        automatisch übersetzen, wenn übersetzbar)
+ *   inject_translations: true            (NEU in v6.4, Opt-out: Pflegehinweise von
+ *                                        Olen's Flower-Cards im selben Dashboard
+ *                                        übersetzen – Details im Header der
+ *                                        openplantbook-care-injector.js und im
+ *                                        README-Abschnitt „Care-Text-Injector")
  *
  * Hinweis v6: `initial_query` wurde ENTFERNT (keine vorbelegte Startsuche).
  * Bestehende YAML-Cards mit initial_query: das Feld wird STILL SCHWEIGEND
@@ -425,7 +442,7 @@
  * Übersetzungen werden erkannt und mit partial/missing markiert (s. o.).
  */
 
-const OPB_VERSION = "6.3.0"; // Diagnose-Marker (window.__openplantbookVersion)
+const OPB_VERSION = "6.4.0"; // Diagnose-Marker (window.__openplantbookVersion)
 const OPB_DOMAIN = "openplantbook";
 const OPB_SEARCH = "openplantbook.search_result";
 const OPB_CACHE_KEY = "opb_wiki_cache_v2";
@@ -460,6 +477,80 @@ const opbEntityId = (species) =>
 const opbEsc = (s) => String(s ?? "")
   .replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/* ═══ v6.4: Care-Text-Injector (für Olen's Flower-Cards) ═══════════════
+ * Lädt openplantbook-care-injector.js aus DEMSELBEN Ordner (gleiches
+ * HACS-Repo) und installiert ihn auf das hass-Objekt: Übersetzt die
+ * care_*-Attribute von Pflanzen-Entitäten beim LESEN, sodass Olen's
+ * flower-card / flower-care-card / flower-care-agenda übersetzte
+ * Pflegehinweise zeigen – ohne Fork. Standard aktiv (inject_translations:
+ * false = Opt-out). Schlägt das Laden fehl (z. B. altes Repo ohne
+ * Injector-Datei), läuft die Wiki-Karte normal weiter + Konsolen-Warnung. */
+const OPB_INJECT_SRC = (function () {
+  try {
+    if (typeof document !== "undefined" && document.currentScript
+        && document.currentScript.src) return document.currentScript.src;
+  } catch (e) { /* currentScript nur beim klassischen Laden gesetzt */ }
+  try {
+    const s = document.querySelector('script[src*="openplantbook-wiki-card"]');
+    if (s && s.src) return s.src;
+  } catch (e) { /* egal */ }
+  return "";
+})();
+const opbInjectState = { loading: false, failed: false };
+
+function opbInjectOpts(cfg) {
+  return {
+    language: (cfg && cfg.language) || "auto",
+    agent: (cfg && cfg.agent) || "",
+    ai: !!(cfg && cfg.translate_auto),
+  };
+}
+
+/* Bei JEDEM hass-Setz-Aufruf (günstig – setOptions ist ein No-op ohne
+   echte Änderung): Injector einmalig laden + installieren und Optionen
+   (Sprache/Agent/KI) nachziehen. Die Sprach-Auflösung inkl. Laufzeit-
+   Dropdown-Wahl macht der Injector selbst (gemeinsames localStorage
+   opb_wiki_lang) – der Sprachwechsel wirkt damit ohne Neuladen. */
+function opbInjectMaybe(card, hass) {
+  const cfg = (card && card._config) || {};
+  if (cfg.inject_translations === false) return; // Opt-out
+  if (window.__openplantbookCareInjector) {
+    try { window.__openplantbookCareInjector.setOptions(opbInjectOpts(cfg)); }
+    catch (e) { /* Injector läuft; Option-Update ist nur Komfort */ }
+    return;
+  }
+  if (opbInjectState.loading || opbInjectState.failed || !OPB_INJECT_SRC) return;
+  let url;
+  try {
+    url = new URL("openplantbook-care-injector.js", OPB_INJECT_SRC).href;
+    if (url.indexOf("?") < 0) url += "?v=" + OPB_VERSION;
+  } catch (e) { opbInjectState.failed = true; return; }
+  opbInjectState.loading = true;
+  const s = document.createElement("script");
+  s.src = url;
+  s.async = true;
+  s.onload = function () {
+    opbInjectState.loading = false;
+    try {
+      if (window.__openplantbookCareInjector) {
+        window.__openplantbookCareInjector.install(hass, opbInjectOpts(cfg));
+      }
+    } catch (e) {
+      console.warn("[openplantbook] Care-Inject-Installation fehlgeschlagen:", e);
+    }
+  };
+  s.onerror = function () {
+    opbInjectState.loading = false;
+    opbInjectState.failed = true;
+    console.warn("[openplantbook] Care-Inject-Datei nicht gefunden (" + url
+      + ") – inject_translations bleibt inaktiv, die Wiki-Karte arbeitet normal"
+      + " weiter. Beide Dateien gehören zum selben HACS-Repo; Repo aktualisieren"
+      + " + Hardrefresh (Strg+Shift+R), falls es schon auf v6.4 steht.");
+  };
+  try { document.head.appendChild(s); }
+  catch (e) { opbInjectState.loading = false; opbInjectState.failed = true; }
+}
 
 /* v6: STABILE Config-Signatur für den Render-Guard des Editors – Keys werden
    sortiert, damit reine Reihenfolge-Unterschiede nicht fälschlich als Änderung
@@ -2521,6 +2612,7 @@ class OpenPlantbookWikiCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
+    opbInjectMaybe(this, hass); // v6.4: Care-Text-Injector für Flower-Cards
     if (!this._built) this._build();
 
     // Bibliothek mit Live-Daten abgleichen (Entität existiert & ist neuer
@@ -3624,6 +3716,7 @@ class OpenPlantbookPlantCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
+    opbInjectMaybe(this, hass); // v6.4: Care-Text-Injector für Flower-Cards
     if (!this._built) {
       this._build();
       // v6.3 (B3/D2): gesicherter Fetch – Fehler UND Timeout (404 → die
@@ -4303,6 +4396,13 @@ class OpbConfigForm extends HTMLElement {
             <input class="cfg-trauto" type="checkbox" ${c.translate_auto ? "checked" : ""}>
             Pflegehinweise automatisch übersetzen (translate_auto)</label>
           <label style="display:flex;align-items:center;gap:8px">
+            <input class="cfg-inject" type="checkbox" ${c.inject_translations !== false ? "checked" : ""}>
+            Flower-Card-Care-Texte übersetzen (inject_translations)</label>
+          <small style="opacity:.7">Übersetzt die Pflegehinweise von Olen's flower-card &amp; Co.
+            im selben Dashboard (gemeinsamer Übersetzungs-Cache + optional KI über
+            translate_auto). Die Datei openplantbook-care-injector.js liegt im selben
+            Repo (HACS-Update genügt).</small>
+          <label style="display:flex;align-items:center;gap:8px">
             <input class="cfg-showc" type="checkbox" ${c.show_copy_button !== false ? "checked" : ""}>
             Kopieren-Button anzeigen (show_copy_button)</label>
           <label>Übersetzungs-Agent (agent)<br>
@@ -4473,6 +4573,7 @@ class OpbConfigForm extends HTMLElement {
           delete c.library_langs;
         }
         c.translate_auto = !!g(".cfg-trauto").checked;
+        c.inject_translations = !!g(".cfg-inject").checked;
         c.show_copy_button = !!g(".cfg-showc").checked;
       }
       // agent: Auswahl (leer = System-Default) oder Freitext
@@ -4512,9 +4613,9 @@ window.customCards.push(
   { type: "openplantbook-plant-card", name: "OpenPlantbook Pflanze",
     description: "Pflanzenkarte – Klick öffnet ein Info-Fenster mit Pflegehinweisen (± Übersetzung) + Kopieren-Button und legt einen Bibliotheks-Eintrag an; optional Random-Modus (Pflanze des Tages / Intervall / jeder Load)" },
 );
-/* Diagnose-Marker (v6.3): In der Browser-Konsole `window.__openplantbookVersion`
-   prüfen – muss "6.3.0" sein. Steht dort undefined/6.2/6.1/6.0/5.2 (oder fehlt
-   der Log "v6.3.0 geladen"), dann lädt HA noch ein ALTES Resource bzw. der
-   Browser-Cache liefert eines → Resource austauschen + Hardrefresh. */
+/* Diagnose-Marker (v6.4): In der Browser-Konsole `window.__openplantbookVersion`
+   prüfen – muss "6.4.0" sein. Steht dort undefined/6.3/6.2/6.1/6.0/5.2 (oder
+   fehlt der Log "v6.4.0 geladen"), dann lädt HA noch ein ALTES Resource bzw.
+   der Browser-Cache liefert eines → Resource austauschen + Hardrefresh. */
 window.__openplantbookVersion = OPB_VERSION;
-console.info("%c OpenPlantbook-Wiki-Cards v6.3.0 geladen ", "color:#4caf50;font-weight:bold");
+console.info("%c OpenPlantbook-Wiki-Cards v6.4.0 geladen ", "color:#4caf50;font-weight:bold");

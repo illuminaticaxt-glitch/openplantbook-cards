@@ -18,6 +18,12 @@ Two Lovelace cards for the [OpenPlantbook](https://open.plantbook.io/) plant dat
    the hard fallback), the random mode rolls valid 3-character API aliases,
    service errors are visible with a retry button, and a 🌐-Auto dropdown
    without the resolved-language suffix.
+3. **Care Text Injector** (v6.4) – translates Olen's Flower Card care hints
+   (`care_*` attributes of the plant entities) in the browser at read time —
+   without forking his integration or card. Shares the wiki translation cache
+   (AI translations flow in both directions), optional offline dictionary.
+   Runs automatically alongside the wiki card (opt-out:
+   `inject_translations: false`) or standalone.
 
 Requires the integration
 [Olen/home-assistant-openplantbook](https://github.com/Olen/home-assistant-openplantbook).
