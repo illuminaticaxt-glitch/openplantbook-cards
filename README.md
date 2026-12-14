@@ -14,6 +14,11 @@ a **mini wiki** with search, detail view, history, favorites and a personal plan
 Single-file JavaScript · no dependencies · no build step · no server · no API key
 in the frontend · works fully offline with cached data.
 
+Since v6.4 a **care text injector** translates the care hints of Olen's
+[Flower Card](https://github.com/Olen/homeassistant-plant) in the browser —
+without forking his integration or card, using the wiki's shared translation
+cache and optionally AI.
+
 ---
 
 ## ✨ Features
@@ -99,6 +104,38 @@ in the frontend · works fully offline with cached data.
   integration returns `{}` without error) now shows an error message with a
   retry button instead of an endless "loading/picking…" state.
 
+### 3. `openplantbook-care-injector.js` — Care Text Injector for Olen's Flower Cards (v6.4)
+
+Olen's [Plant Monitor](https://github.com/Olen/homeassistant-plant) Flower Cards
+(`flower-card`, `flower-care-card`, `flower-care-agenda`) render their care hints
+from the plant entity's `care_*` state attributes. Those texts come from the
+OpenPlantbook API and are always English: the API's `lang` parameter translates
+only the common name (`alias`), never the care texts, and public plants cannot
+be edited upstream (`plant/update` clones them into your own profile). There is
+no way — in card, integration or API — to change the language of the care hints.
+
+The injector translates those attributes **in the browser, at read time** — no
+fork of Olen's integration or card, no backend changes:
+
+- **Shared translation cache:** everything you translate in the wiki card (AI
+  or manual) shows up in the Flower Cards immediately — and vice versa (AI
+  translations triggered by the injector land in the wiki cache and show up in
+  the wiki card).
+- **AI translation (optional):** `conversation/process` with the same two-stage
+  tolerance as the wiki card (`/no_think`, JSON → line-format fallback,
+  `partial`/`missing`-compatible cache entries, 15 min failure cooldown).
+- **Offline dictionary:** exact-match overrides (`dictionary`) — shareable as
+  community starter packs.
+- **Zero side effects:** the original entity state stays English (automations,
+  history, logbook untouched); only readers of `care_*` via `hass.states` see
+  the translation — which is exactly how Olen's Flower Card family reads it.
+- **Live language:** follows the wiki card's language choice (incl. runtime
+  dropdown) without reload; `uninstall()` undoes everything.
+
+It activates automatically whenever a wiki card is on the same dashboard
+(opt-out: `inject_translations: false`) and can also run standalone without any
+wiki card — see the configuration section below.
+
 ---
 
 ## 📦 Prerequisites
@@ -165,6 +202,7 @@ library_refresh_days: 30
 library_langs: [de, ru]
 agent: conversation.gemma3fix
 translate_auto: false
+inject_translations: true
 show_copy_button: true
 ```
 
@@ -180,6 +218,7 @@ show_copy_button: true
 | `library_langs` | – | Power users: YAML list of extra languages. Translation + common names are generated for EACH listed language in the background — one LLM request per language (costs tokens!). Valid: `ru de zh en fr es pt` |
 | `agent` | system assistant | MUST be a conversation agent entity (domain `conversation`, e.g. an "Ollama Conversation" entity — NOT an "AI Task" entity!). `conversation/process` accepts no plain LLM/AI-task entities |
 | `translate_auto` | `false` | Auto-translate care texts in detail/modal view when translatable |
+| `inject_translations` | `true` | 🆕 v6.4: Translate Olen's Flower Card care hints on the same dashboard (care text injector, opt-out). Uses the shared translation cache + optionally AI via `translate_auto` — details: header of `openplantbook-care-injector.js` and the section below |
 | `show_copy_button` | `true` | Show the 📋 copy button in detail view/modal (copies one plaintext block; `execCommand` fallback for insecure contexts) |
 
 > **Removed in v6:** `initial_query` (prefilled start search). Existing cards
@@ -227,6 +266,38 @@ show_care: false          # v6.3: care hints under the image (opt-in)
 > **API note:** the integration caches results for 24 h, but every NEW species
 > triggered by a roll = one new API call — mind the OpenPlantbook rate limit
 > when using aggressive random modes (`every_load`, short intervals).
+
+### Care text injector (standalone)
+
+Without a wiki card on the dashboard (or to cover dashboards that have none),
+add the injector as a resource
+(`/hacsfiles/openplantbook-cards/openplantbook-care-injector.js`) and place one
+card per dashboard — it renders only a small status chip:
+
+```yaml
+type: custom:openplantbook-care-injector
+language: auto                 # auto | ru | de | zh | en | fr | es | pt …
+agent: conversation.gemma3fix  # optional: conversation agent for AI
+ai: false                      # translate missing care texts in the background
+domains: [plant]               # entity domains whose care_* attributes get translated
+show_status: true              # small status chip on/off
+poll_seconds: 30               # cache polling (0 = off; the setItem hook works live)
+dictionary:                    # optional exact overrides (offline)
+  "Drought-resistant; water when soil is dry.": "Trockenheitsverträglich; gießen, wenn die Erde trocken ist."
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `language` | `auto` | Same priority as the wiki card: saved dropdown choice (`opb_wiki_lang`) > this value > system language |
+| `agent` | system assistant | Conversation agent entity for AI translation (must be domain `conversation`) |
+| `ai` | `false` | Background-translate missing care texts via `conversation/process` (**costs tokens**) — results land in the shared wiki cache |
+| `domains` | `[plant]` | Only entities of these domains are intercepted |
+| `show_status` | `true` | Small status chip (language, translated plants, AI status) |
+| `poll_seconds` | `30` | Cache re-check interval; `0` = off (the `localStorage` write hook still propagates wiki translations live) |
+| `dictionary` | – | Exact original → translation map (case-insensitive fallback); applied before cache/AI |
+
+Diagnostics: `window.__openplantbookCareInjector.stats()` in the browser console;
+`window.__openplantbookCareInjector.uninstall()` undoes everything.
 
 ---
 
@@ -300,6 +371,7 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 - Plant data & images: [OpenPlantbook](https://open.plantbook.io/) API
 - Home Assistant integration: [Olen/home-assistant-openplantbook](https://github.com/Olen/home-assistant-openplantbook)
+- Injection target (left untouched by design): [Olen/homeassistant-plant](https://github.com/Olen/homeassistant-plant) Flower Cards
 - Card UI translations: ru, de, zh, en, fr, es, pt built in
 
 ## 📄 License

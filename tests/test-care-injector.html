@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Care-Injector Test-Harness (v6.4)</title>
+</head>
+<body>
+<h2>OpenPlantbook Care-Injector – Test-Harness</h2>
+<div id="out">läuft…</div>
+<flower-card id="fakeFlower"></flower-card>
+
+<script>
+/* ── Fake-Storage falls localStorage auf file:// blockiert ist ── */
+(function () {
+  try { localStorage.setItem("__probe", "1"); localStorage.removeItem("__probe"); window.__realLS = true; }
+  catch (e) {
+    window.__realLS = false;
+    const mem = {};
+    const fake = {
+      getItem: (k) => (k in mem ? mem[k] : null),
+      setItem: (k, v) => { mem[k] = String(v); },
+      removeItem: (k) => { delete mem[k]; },
+      clear: () => { Object.keys(mem).forEach((k) => delete mem[k]); },
+      get length() { return Object.keys(mem).length; },
+      key: (i) => Object.keys(mem)[i] || null,
+    };
+    Object.defineProperty(window, "localStorage", { value: fake, configurable: true });
+  }
+})();
+
+/* ── Fake-Hass ── */
+window.__mockCalls = [];
+const PLANT_STATE = {
+  entity_id: "plant.geldbaum_mama",
+  state: "ok",
+  last_updated: "2026-12-14T10:00:00.000000+00:00",
+  context: { id: "ctx1", parent_id: null, user_id: null },
+  attributes: {
+    friendly_name: "Geldbaum mama",
+    species: "Crassula ovata",
+    species_original: "crassula-ovata",
+    care_watering: "Drought-resistant; water when soil is dry; reduce watering in summer.",
+    care_sunlight: "Likes light, tolerates half-shade; dorms in hot summers; place in scattered light.",
+    care_soil: "Peat and akadama mixed in a 3:1 ratio",
+  },
+};
+window.__origPlant = PLANT_STATE;
+window.__hassTarget = {
+  "plant.geldbaum_mama": PLANT_STATE,
+  "sensor.test": {
+    entity_id: "sensor.test", state: "21.5",
+    last_updated: "2026-12-14T10:00:00.000000+00:00",
+    attributes: { unit_of_measurement: "°C" },
+  },
+};
+window.hass = {
+  states: window.__hassTarget,
+  language: "de",
+  callWS: function (msg) {
+    window.__mockCalls.push(msg);
+    // Stufe-1-Antwort: nur watering+sunlight (soil fehlt → partial-Test)
+    const payload = {
+      watering: "Trockenheitsverträglich; gießen, wenn die Erde trocken ist; im Sommer weniger gießen.",
+      sunlight: "Liebt Licht, verträgt Halbschatten; im Hochsommer Ruhepause; an hellem, halbschattigem Platz platzieren.",
+    };
+    return Promise.resolve({
+      response: { speech: { plain: { speech: JSON.stringify(payload) } } },
+    });
+  },
+};
+
+/* ── Fake-Flower-Card mit requestUpdate-Spy ── */
+(function () {
+  const el = document.getElementById("fakeFlower");
+  window.__nudgeCount = 0;
+  el.requestUpdate = function () { window.__nudgeCount++; };
+})();
+
+/* ── Injector + Wiki-Karte laden ── */
+let loadedWiki = false;
+const s = document.createElement("script");
+s.src = "../openplantbook-care-injector.js";
+s.onload = function () { setTimeout(runTests, 50); };
+s.onerror = function () { document.getElementById("out").textContent = "Injector konnte nicht geladen werden"; };
+document.head.appendChild(s);
+
+const s2 = document.createElement("script");
+s2.src = "../openplantbook-wiki-card.js";
+s2.onload = function () { loadedWiki = true; };
+s2.onerror = function () { window.__wikiLoadError = true; };
+document.head.appendChild(s2);
+
+async function runTests() {
+  const R = [];
+  const ok = (name, cond, info) => R.push({ name, pass: !!cond, info: info || "" });
+  const I = window.__openplantbookCareInjector;
+  const T = I._test;
+  const LS = window.localStorage;
+
+  try {
+    /* T0: geladen + registriert */
+    ok("T0 injector geladen + custom element", !!I && !!customElements.get("openplantbook-care-injector"),
+       "version " + (I && I.version));
+
+    /* T1: install ohne Übersetzungsquellen → Original objekte, nichts bricht */
+    const installed = I.install(window.hass, { language: "de", ai: false });
+    ok("T1a install()", installed === true);
+    let read = window.hass.states["plant.geldbaum_mama"];
+    ok("T1b ohne Quellen → identisches Original-Objekt", read === window.__origPlant);
+    ok("T1c original unangetastet", window.__origPlant.attributes.care_watering.startsWith("Drought-resistant"));
+    ok("T1d sensor-State untouched", window.hass.states["sensor.test"].attributes.unit_of_measurement === "°C");
+
+    /* T2: dictionary-Übersetzung (Read-Klon, Original bleibt EN) */
+    T.setOptionsRaw({ dictionary: {
+      "Drought-resistant; water when soil is dry; reduce watering in summer.":
+        "Trockenheitsverträglich; gießen, wenn die Erde trocken ist; im Sommer weniger gießen.",
+    }});
+    T.resetForTest();
+    read = window.hass.states["plant.geldbaum_mama"];
+    ok("T2a dictionary → care_watering übersetzt",
+       read.attributes.care_watering.startsWith("Trockenheitsverträglich"));
+    ok("T2b andere Felder unverändert (EN)", read.attributes.care_sunlight.startsWith("Likes light"));
+    ok("T2c Original-Objekt bleibt EN", window.__origPlant.attributes.care_watering.startsWith("Drought"));
+    ok("T2d flacher Klon behält Felder bei", read.entity_id === "plant.geldbaum_mama"
+       && read.last_updated === window.__origPlant.last_updated
+       && read.attributes.friendly_name === "Geldbaum mama");
+    const read2 = window.hass.states["plant.geldbaum_mama"];
+    ok("T2e Klon referenzstabil (Cache)", read2 === read);
+    ok("T2f stats", I.stats().translated >= 1, JSON.stringify(I.stats()));
+
+    /* T3: gemeinsamer Wiki-Cache-Pfad */
+    T.setOptionsRaw({ dictionary: null });
+    const cacheObj = {
+      translations: {
+        "crassula-ovata|de": {
+          ts: Date.now(),
+          map: {
+            watering: "Cache-Gieß-Text",
+            sunlight: "Cache-Licht-Text",
+            soil: "Cache-Erde-Text",
+          },
+        },
+      },
+      library: { "andere-pflanze": { care: {} } },  // fremde Sektion muss erhalten bleiben
+    };
+    LS.setItem("opb_wiki_cache_v2", JSON.stringify(cacheObj));
+    T.resetForTest();
+    read = window.hass.states["plant.geldbaum_mama"];
+    ok("T3a Wiki-Cache → alle 3 Felder übersetzt",
+       read.attributes.care_watering === "Cache-Gieß-Text"
+       && read.attributes.care_sunlight === "Cache-Licht-Text"
+       && read.attributes.care_soil === "Cache-Erde-Text");
+    const cached = JSON.parse(LS.getItem("opb_wiki_cache_v2"));
+    ok("T3b fremde Cache-Sektion intakt", !!cached.library && !!cached.library["andere-pflanze"]);
+
+    /* T4: setItem-Hook → Wiki-Karte schreibt, Flower-Card sieht es sofort */
+    cached.translations["crassula-ovata|de"].map.watering = "Hook-Gieß-Text";
+    LS.setItem("opb_wiki_cache_v2", JSON.stringify(cached)); // Hook muss greifen (nur bei echtem localStorage)
+    T.resetForTest();
+    read = window.hass.states["plant.geldbaum_mama"];
+    if (window.__realLS) {
+      ok("T4 setItem-Hook → sofortige Übernahme", read.attributes.care_watering === "Hook-Gieß-Text",
+         "got: " + read.attributes.care_watering);
+    } else {
+      ok("T4 (fake LS: Hook entfällt, expliziter Refresh greift)",
+         (T.refreshFromStorage(), T.resetForTest(),
+          window.hass.states["plant.geldbaum_mama"].attributes.care_watering) === "Hook-Gieß-Text");
+    }
+
+    /* T5: KI-Pfad (ai:true, Cache leeren, Stufe-1-JSON mit Teil-Feldern) */
+    LS.removeItem("opb_wiki_cache_v2");
+    LS.removeItem("opb_inject_cooldown_v1");
+    T.setOptionsRaw({ ai: true, agent: "" });
+    T.resetForTest();
+    window.__mockCalls = [];
+    read = window.hass.states["plant.geldbaum_mama"];
+    ok("T5a erster Read ohne Übersetzung → Original", read.attributes.care_watering.startsWith("Drought"));
+    ok("T5b callWS gefeuert", window.__mockCalls.length >= 1);
+    ok("T5c prompt enthält /no_think", String(window.__mockCalls[0].text).includes("/no_think"));
+    await new Promise((r) => setTimeout(r, 300)); // AI-Completion abwarten
+    const saved = JSON.parse(LS.getItem("opb_wiki_cache_v2") || "{}");
+    const entry = saved.translations && saved.translations["crassula-ovata|de"];
+    ok("T5d KI-Ergebnis im gemeinsamen Cache", !!entry && entry.map.watering.startsWith("Trockenheitsverträglich"));
+    ok("T5e partial-Flag für soil (mock lieferte soil nicht)", entry && entry.partial === true
+       && Array.isArray(entry.missing) && entry.missing.indexOf("soil") >= 0);
+    read = window.hass.states["plant.geldbaum_mama"];
+    ok("T5f nach KI → Klon übersetzt", read.attributes.care_watering.startsWith("Trockenheitsverträglich"));
+    ok("T5g stats aiDone=1", I.stats().aiDone === 1, JSON.stringify(I.stats()));
+
+    /* T6: Nudge – requestUpdate auf flower-card-Elementen */
+    const before = window.__nudgeCount;
+    LS.setItem("opb_wiki_cache_v2", JSON.stringify({ translations: {
+      "crassula-ovata|de": { ts: Date.now(), map: { watering: "Nudge-Test" } },
+    }}));
+    await new Promise((r) => setTimeout(r, 50));
+    ok("T6 nudge → requestUpdate gerufen", window.__nudgeCount > before, "count " + window.__nudgeCount);
+
+    /* T7: Sprach-Priorität (gespeicherte Wahl > config > system) */
+    LS.setItem("opb_wiki_lang", "ru");
+    ok("T7a gespeicherte Wahl gewinnt", T.resolveLang() === "ru", "got " + T.resolveLang());
+    LS.removeItem("opb_wiki_lang");
+    T.setOptionsRaw({ language: "fr" });
+    ok("T7b config-Language", T.resolveLang() === "fr", "got " + T.resolveLang());
+    T.setOptionsRaw({ language: "auto" });
+    ok("T7c auto → hass.language (de)", T.resolveLang() === "de", "got " + T.resolveLang());
+
+    /* T8: hass.states-Ersetzung durch Frontend → Proxy folgt.
+       Cache vorher leeren, damit die Translation nicht ins Spiel kommt
+       (sonst wäre der neue State korrekt übersetzt – korrekt, aber
+       hier wollen wir die Identität prüfen). */
+    LS.removeItem("opb_wiki_cache_v2");
+    T.resetForTest();
+    const newObj = { "plant.geldbaum_mama": Object.assign({}, window.__origPlant, {
+      last_updated: "2026-12-14T11:00:00.000000+00:00",
+      attributes: Object.assign({}, window.__origPlant.attributes, { care_watering: "Neuer Gieß-Text" }),
+    })};
+    window.hass.states = newObj;
+    read = window.hass.states["plant.geldbaum_mama"];
+    ok("T8 States-Ersetzung → Proxy folgt (neuer State lesbar, unverändert)",
+       read === newObj["plant.geldbaum_mama"] && read.attributes.care_watering === "Neuer Gieß-Text");
+    ok("T8b Original-Target unversehrt", !!newObj["plant.geldbaum_mama"].attributes.care_watering);
+
+    /* T9: uninstall → alles zurück */
+    I.uninstall();
+    read = window.hass.states["plant.geldbaum_mama"];
+    ok("T9 uninstall → Original-States wieder", read.attributes.care_watering === "Neuer Gieß-Text"
+       && read === newObj["plant.geldbaum_mama"]);
+
+    /* T10: Wiki-Karte (v6.4) lädt fehlerfrei + Version + Registrierung */
+    await new Promise((r) => setTimeout(r, 400)); // Wiki-Karte-Ladephase abwarten
+    ok("T10a wiki-card Script ohne Fehler geladen", loadedWiki && !window.__wikiLoadError);
+    ok("T10b Version 6.4.0 Marker", window.__openplantbookVersion === "6.4.0",
+       "got: " + window.__openplantbookVersion);
+    ok("T10c wiki-card Element registriert", !!customElements.get("openplantbook-wiki-card"));
+    ok("T10d injector Element registriert (nach Wiki-Ladephase)",
+       !!customElements.get("openplantbook-care-injector"));
+  } catch (e) {
+    R.push({ name: "EXCEPTION", pass: false, info: (e && e.stack) || String(e) });
+  }
+
+  const passed = R.filter((r) => r.pass).length;
+  const out = document.getElementById("out");
+  out.innerHTML = "<b>" + passed + "/" + R.length + " Tests bestanden</b><ul>"
+    + R.map((r) => '<li style="color:' + (r.pass ? "green" : "red") + '">'
+      + (r.pass ? "✓" : "✗") + " " + r.name + (r.info ? " — " + r.info : "") + "</li>").join("")
+    + "</ul>";
+  window.__testResults = R;
+  out.scrollIntoView();
+}
+</script>
+</body>
+</html>
