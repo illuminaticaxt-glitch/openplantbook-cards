@@ -1,6 +1,67 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0 → v6.4.0 → v6.5.0 → v6.6.0
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0 → v6.4.0 → v6.5.0 → v6.6.0 → v6.7.0
+
+## ✨ v6.7.0 (⟳ immer sichtbar, Cache-Badge, 🔌 Inject-Knopf, Übersetzungs-Watchdog)
+
+### 🔁 ⟳-„Neu übersetzen“–Button: immer sichtbar + neuer Rahmen
+- **Bug-Symptom:** Der blaue ⟳-Knopf erschien erst, wenn man bereits übersetzt
+  hatte UND erneut „Übersetzen“ geklickt hatte (2×) – der erste Klick wirkte
+  tot. Ursache: Die Sichtbarkeit war an den „Cache-Herkunftswinkel“ gekoppelt
+  (⟳ nur, wenn die angezeigte Übersetzung aus dem Cache kam – nach einer
+  frischen KI-Übersetzung also nicht). **Fix:** ⟳ steht jetzt IMMER neben
+  „🤖 Übersetzen“, solange Care-Texte da sind. Semantik:
+  „Übersetzen“ = Cache zuerst, sonst KI · ⟳ = erzwungene KI-Neuübersetzung
+  (Cache ignorieren).
+- **Design:** Kein Kreis mehr – rechteckiger Rahmen wie die Knöpfe der
+  Pflanzenkarte (6 px, grauer Rand, Blau bei Hover), blauer Pfeil als SVG
+  (identische Ikonenfamilie, ⟳-Zeichen entfällt).
+
+### ✓ Cache-Badge – sichtbarer Beweis, dass der Cache arbeitet
+- Alle Sprachen werden pro „pid|lang“ im Cache gespeichert (Übersetzungen +
+  Volkssnamen). Kommt die angezeigte Übersetzung aus dem Cache, steht jetzt
+  dezenter Hinweis „✓ aus dem Cache (DE)“. Cache-first gilt weiterhin ohne
+  Buttondruck: beim Öffnen UND beim Sprachwechsel wird die Übersetzung der
+  gewählten Sprache sofort geladen – ein erneuter LLM-Lauf ist nur noch über
+  ⟳ (bewusst erzwungen) möglich.
+
+### 🔌 Inject-Knopf für Olen's Flower-Cards (Injector v1.1)
+- **Warum „Inject“ vorher wirkungslos war:** Der Care-Injector übersetzt nur,
+  wenn für die Pflanze eine Übersetzung im gemeinsamen Cache existiert
+  (oder `ai: true` + passender Agent). Ohne beides bleibt Englisch – und ein
+  sichtbares Feedback gab es nie.
+- **Neu:** In Detailansicht + Info-Fenster der Wiki-Karte (Pflanzenkarte
+  inklusive) erscheint der Knopf „🔌 Injecten“, sobald der Injector geladen
+  ist (`inject_button: true|false` erzwingt/verbirgt). Ein Klick:
+  1. Übersetzt die Care-Texte der geöffneten Pflanze in die gewählte Sprache
+     (Cache zuerst → sonst KI über den konfigurierten Agenten),
+  2. schreibt sie in den gemeinsamen Cache,
+  3. ruft `refreshNow()` des Injectors → die Flower-Cards
+     (flower-card / flower-care-card / flower-care-agenda) zeigen die
+     Übersetzung sofort (kein Warten auf den 30-s-Poll),
+  4. meldet das Ergebnis: „✓ DE · Cache → plant.geldbaum_mama“ bzw.
+     „✓ Übersetzung gespeichert – keine Flower-Card-Entität dieser Art
+     gefunden“ / Fehler (+ Ursache in der Konsole).
+- **Sprachwahl:** Der Knopf injiziert in die Sprache des Laufzeit-Dropdowns
+  (DE-Auswahl im Karten-Toolbar ⇒ Deutsch).
+- **Entitäts-Matching:** `plant.*`-Entitäten mit `care_*`-Attributen, deren
+  `species_original`/`species`/`display_pid`/`pid` zur Pflanze passen
+  (case-insensitiv, Bindestrich/Unterstrich/Leerzeichen gleichwertig –
+  z. B. Geldbaum Mama → „crassula ovata“).
+- Injector v1.1.0: `refreshNow()` Teil der öffentlichen API.
+
+### ⏱ Übersetzungs-Watchdog (120 s)
+- Jeder LLM-Aufruf (Übersetzen, ⟳, Inject, Teil-Nachforderung, Modal) läuft
+  mit Timeout: Ein hängender Agent zeigt nach 120 s einen sichtbaren Fehler
+  („⚠ Zeitüberschreitung – der Übersetzungs-Agent hat nicht geantwortet.“)
+  statt ewigem „⏳“ – Re-Klick bleibt möglich.
+
+### 🧪 Tests
+- Neuer Harness `tests/test-v67-ui.html`: **44/44** (⟳-Sichtbarkeit/Rahmen,
+  Cache-Badge, Inject-Buttons, Entitäts-Matching mit echter Geldbaum-Mama-
+  Shape, Cache-/KI-/Partial-Pfade, Watchdog, Fehler-Pfade, Ende-zu-Ende-UI
+  mit Klick auf 🔌). Bestehend grün: v6.5 UI 27/27 · Bibliothek 24/24 ·
+  Injector 32/32.
 
 ## ✨ v6.6.0 (Bibliothek-Auto-Wiederherstellung aus Server-Entitäten)
 

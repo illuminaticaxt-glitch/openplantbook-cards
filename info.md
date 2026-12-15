@@ -32,6 +32,16 @@ gets a 🎲 manual "random plant" button, API rate limits (HTTP 429) trigger a
 favorites + translations can be exported/imported as JSON across devices,
 and the new blue SVG icons follow the HA Material Design Icons family.
 
+**v6.7 highlights:** the ⟳ "translate again" button is now ALWAYS visible
+(rectangular frame like the plant-card buttons, blue arrow SVG – it used to
+appear only after a cache-origin translation, which felt like a dead first
+click) plus a subtle "✓ from cache (DE)" badge proving no LLM call was needed.
+New 🔌 "Inject" button (detail view + modal, injector v1.1): translates the
+opened plant's care texts into the selected language (cache first, else AI)
+and injects them into Olen's Flower Cards immediately – with feedback naming
+the entities it hit (e.g. "✓ DE · cache → plant.geldbaum_mama"). A 120 s
+translation watchdog replaces endless ⏳ states when the agent hangs.
+
 **v6.6 highlight:** the library now auto-restores from the server-side
 `openplantbook.*` entities – a new browser/device is no longer empty as long as
 your server knows the plants (care texts, measurements, image and common names

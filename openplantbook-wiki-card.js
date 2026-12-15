@@ -27,6 +27,31 @@
  * • FAVORITEN/ÜBERSETZUNGEN bleiben browser-lokal (sie haben keine
  *   serverseitige Referenz) – dafür Export/Import (v6.5).
  *
+ * ── NEU in v6.7 ────────────────────────────────────────────────────────
+ * • ⟳-„NEU ÜBERSETZEN“ IMMER SICHTBAR + NEUER RAHMEN: Der Knopf erschien
+ *   bisher nur, wenn die angezeigte Übersetzung aus dem Cache stammte –
+ *   praktisch „erst nach dem zweiten Übersetzen-Klick“ (verwirrend).
+ *   Er steht jetzt IMMER neben „🤖 Übersetzen“ (solange Care-Texte da
+ *   sind): „Übersetzen“ = Cache zuerst, sonst KI; ⟳ = erzwungene
+ *   KI-Neuübersetzung (Cache ignorieren). Design: KEIN Kreis mehr –
+ *   rechteckiger Rahmen wie die Knöpfe der Pflanzenkarte, blauer Pfeil
+ *   als SVG (identische Ikonenfamilie, ⟳-Zeichen entfällt).
+ * • CACHE-BADGE: Kommt die angezeigte Übersetzung aus dem Cache (alle
+ *   Sprachen werden pro „pid|lang“ gespeichert!), steht dezenter Hinweis
+ *   „✓ aus dem Cache (DE)“ – sichtbar, dass KEIN LLM-Call nötig war.
+ *   Cache-first gilt weiterhin ohne Buttondruck (Öffnen, Sprachwechsel).
+ * • 🔌 INJECT-KNOPF (Detailansicht + Info-Fenster): Übersetzt die
+ *   Pflegehinweise der geöffneten Pflanze in die gewählte Sprache
+ *   (Cache → KI) und injiziert sie über den Care-Injector in Olen's
+ *   Flower-Cards (plant.*-Entitäten mit care_*-Attributen). Feedback:
+ *   welche Entitäten getroffen wurden („✓ DE · Cache → plant.xxx“).
+ *   Sprache = Laufzeit-Dropdown. Erscheint automatisch, sobald der
+ *   Care-Injector geladen ist (inject_translations: true = Default;
+ *   inject_button: false verbirgt ihn, true erzwingt ihn).
+ * • WATCHDOG FÜR ÜBERSETZUNGEN (120 s): Ein hängender Agent lässt den
+ *   Übersetzen-Knopf nicht mehr ewig „⏳“ zeigen – Timeout = sichtbarer
+ *   Fehler + erneuter Versuch möglich (⟳ ist ja immer da).
+ *
  * ── NEU in v6.5 ────────────────────────────────────────────────────────
  * • ECHTES REFRESH + FEEDBACK: Der ⟳-Knopf (Plant-Card UND Bibliothek) erzwingt
  *   jetzt `openplantbook.get(cache: false)` – bisher las er nur den 24-h-Cache
@@ -386,6 +411,13 @@
  *                                        übersetzen – Details im Header der
  *                                        openplantbook-care-injector.js und im
  *                                        README-Abschnitt „Care-Text-Injector")
+ *   inject_button: auto                  (NEU in v6.7, Wiki-Karte: 🔌-Knopf in
+ *                                        Detailansicht + Info-Fenster – übersetzt
+ *                                        die Care-Texte der geöffneten Pflanze
+ *                                        (Cache → KI) und injiziert sie in die
+ *                                        Flower-Cards. "auto" (Default): sichtbar,
+ *                                        sobald der Care-Injector geladen ist;
+ *                                        true: immer zeigen; false: verbergen.)
  *
  * Hinweis v6: `initial_query` wurde ENTFERNT (keine vorbelegte Startsuche).
  * Bestehende YAML-Cards mit initial_query: das Feld wird STILL SCHWEIGEND
@@ -479,7 +511,7 @@
  * Übersetzungen werden erkannt und mit partial/missing markiert (s. o.).
  */
 
-const OPB_VERSION = "6.6.0"; // Diagnose-Marker (window.__openplantbookVersion)
+const OPB_VERSION = "6.7.0"; // Diagnose-Marker (window.__openplantbookVersion)
 const OPB_DOMAIN = "openplantbook";
 const OPB_SEARCH = "openplantbook.search_result";
 const OPB_CACHE_KEY = "opb_wiki_cache_v2";
@@ -626,6 +658,132 @@ function opbInjectMaybe(card, hass) {
   catch (e) { opbInjectState.loading = false; opbInjectState.failed = true; }
 }
 
+/* ═══ v6.7: 🔌 Inject (gemeinsame Logik für Detailansicht + Modal) ═══════
+ * Übersetzt die Care-Texte von pid|lang (Cache zuerst, sonst KI) und
+ * schreibt sie in den GEMEINSAMEN Cache – der Care-Injector
+ * (openplantbook-care-injector.js) holt sie über seinen setItem-Hook ab
+ * und übersetzt damit die care_*-Attribute der Pflanzen-Entitäten
+ * (plant.*) in Olen's Flower-Cards. Feedback: welche Entitäten von der
+ * Art getroffen werden (z. B. plant.geldbaum_mama → "crassula ovata"). */
+const OPB_TR_TIMEOUT_MS = 120000;   // v6.7: Watchdog für LLM-Aufrufe (2 min)
+const OPB_INJECT_MSG_MS = 15000;    // v6.7: Inject-Feedback automatisch ausblenden
+
+function opbWithTimeout(p, ms, why) {
+  if (!(ms > 0)) return p;
+  let timer = null;
+  return Promise.race([
+    p,
+    new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        const e = new Error("Zeitüberschreitung (" + (why || "LLM") + ")");
+        e.code = "timeout";
+        reject(e);
+      }, ms);
+    }),
+  ]).finally(function () { if (timer) clearTimeout(timer); });
+}
+
+/* Pflanzen-Entitäten (Injector-Domains, Default: [plant]) treffen auf
+   `pid`: Care-Attribute vorhanden UND species_original/species/
+   display_pid/pid passt (case-insensitive) – wie plant.geldbaum_mama
+   (species_original = "crassula ovata"). */
+function opbInjectFindEntities(hass, pid) {
+  const out = [];
+  if (!hass || !hass.states) return out;
+  let domains = ["plant"];
+  try {
+    const inj = window.__openplantbookCareInjector;
+    const s = inj && typeof inj.stats === "function" ? inj.stats() : null;
+    if (s && Array.isArray(s.domains) && s.domains.length) domains = s.domains;
+  } catch (e) { /* Default-Domains */ }
+  /* v6.7: Normalisierung – Bindestrich/Unterstrich/Leerzeichen gleichwertig
+     und case-insensitiv (die plant-Integration liefert mal "crassula ovata",
+     mal "Crassula ovata", teils auch mit Bindestrich). */
+  const norm = function (s) {
+    return String(s || "").trim().toLowerCase().replace(/[-_]+/g, " ").replace(/\s+/g, " ");
+  };
+  const want = norm(pid);
+  if (!want) return out;
+  Object.keys(hass.states).forEach(function (eid) {
+    if (domains.indexOf(eid.split(".")[0]) < 0) return;
+    const a = (hass.states[eid] && hass.states[eid].attributes) || {};
+    const hasCare = OPB_CARE_FIELDS.some(function (k) {
+      return typeof a["care_" + k] === "string" && a["care_" + k].trim();
+    });
+    if (!hasCare) return;
+    const cands = [a.species_original, a.species, a.display_pid, a.pid];
+    for (let i = 0; i < cands.length; i++) {
+      if (typeof cands[i] === "string" && norm(cands[i]) === want) { out.push(eid); return; }
+    }
+  });
+  return out;
+}
+
+/* Kern-Flow des 🔌-Knopfs: 1) Übersetzung sicherstellen (kompletter
+   Cache-Treffer → sofort; Teil-Cache → fehlende Felder nachfordern; sonst
+   KI-Zweistufung mit Watchdog), 2) Injector anstoßen. Wirft bei Fehler –
+   e.code: "no-injector" | "timeout" | "translate". */
+async function opbInjectCare(hass, pid, lang, opts) {
+  opts = opts || {};
+  const inj = window.__openplantbookCareInjector;
+  if (!inj) {
+    const e0 = new Error("Care-Injector nicht geladen");
+    e0.code = "no-injector";
+    throw e0;
+  }
+  const entities = opbInjectFindEntities(hass, pid);
+  const key = pid + "|" + lang;
+  const cache = opbCacheLoad();
+  const hit = (cache.translations || {})[key];
+  const fresh = !!(hit && opbCacheFresh(hit,
+    opts.cacheDays === undefined ? 30 : opts.cacheDays));
+  let src = "ki";
+  let r = null;
+  if (fresh && !hit.partial) {
+    src = "cache";
+    r = { map: hit.map || {} };
+  } else if (fresh && hit.partial) {
+    r = await opbWithTimeout(
+      opbCompleteTranslation(hass, pid, lang, { agent: opts.agent }),
+      OPB_TR_TIMEOUT_MS, "inject");
+    src = "cache+ki";
+  } else {
+    r = await opbWithTimeout(
+      opbTranslateCareTolerant(hass, pid, lang, { agent: opts.agent }),
+      OPB_TR_TIMEOUT_MS, "inject");
+    opbStoreTranslation(pid, lang, r, Object.keys(opbCareSourceTexts(hass, pid)));
+  }
+  if (!r || !r.map || !Object.keys(r.map).length) {
+    const e1 = new Error("Übersetzung lieferte keine Care-Felder");
+    e1.code = "translate";
+    throw e1;
+  }
+  // Injector sofort anstoßen (setItem-Hook greift i. d. R. schon beim
+  // Cache-Write; refreshNow ist die explizite Absicherung + Event für
+  // Fremd-Abnehmer der status-chip-Karte).
+  try {
+    if (typeof inj.refreshNow === "function") inj.refreshNow();
+  } catch (e) { /* Polling fängt auf */ }
+  try {
+    window.dispatchEvent(new CustomEvent("opb-care-translated", { detail: {} }));
+  } catch (e) { /* egal */ }
+  return { ok: true, lang: lang, src: src, entities: entities, map: r.map };
+}
+
+/* Feedback-Text aus dem Inject-Ergebnis (i18n). */
+function opbInjectDoneText(t, res) {
+  if (!res.entities || !res.entities.length) return t.injectSavedNoEnt;
+  return t.injectDone(String(res.lang || "").toUpperCase(),
+    res.entities.join(", "), res.src === "cache");
+}
+
+/* Fehler-Text aus dem geworfenen Fehler (i18n). */
+function opbInjectFailText(t, e) {
+  if (e && e.code === "no-injector") return t.injectNoInjector;
+  if (e && e.code === "timeout") return t.trTimeout;
+  return t.injectFail;
+}
+
 /* v6: STABILE Config-Signatur für den Render-Guard des Editors – Keys werden
    sortiert, damit reine Reihenfolge-Unterschiede nicht fälschlich als Änderung
    durchgehen (Backspace-/Focus-Fix, siehe Header "NEU in v6"). */
@@ -756,6 +914,16 @@ const OPB_I18N = {
     loadFailHint: "Der Name muss exakt wie in den Suchergebnissen sein (z. B. „fuchsia triphylla“).",
     notTranslated: "(noch nicht übersetzt – Originaldaten)",
     rollFail: "Zufallspflanze konnte nicht geladen werden",
+    // ── NEU in v6.7 (Inject + Cache-Badge + Watchdog) ──
+    inject: "🔌 Injecten",
+    injectTitle: "Pflegehinweise in der gewählten Sprache übersetzen (Cache zuerst, sonst KI) und in die Flower-Cards injizieren",
+    injectBusy: "🔌 Injecte…",
+    injectDone: (l, ents, viaCache) => "✓ " + l + (viaCache ? " · Cache" : " · KI") + " → " + ents,
+    injectSavedNoEnt: "✓ Übersetzung gespeichert – keine Flower-Card-Entität dieser Art gefunden.",
+    injectFail: "⚠ Inject fehlgeschlagen – Originaltext bleibt sichtbar.",
+    injectNoInjector: "⚠ Care-Inject nicht installiert – openplantbook-care-injector.js fehlt (inject_translations: false? Hardrefresh?)",
+    trTimeout: "⚠ Zeitüberschreitung – der Übersetzungs-Agent hat nicht geantwortet.",
+    cacheBadge: (l) => "✓ aus dem Cache (" + l + ")",
   },
   ru: {
     placeholder: "Поиск растения… (напр. монстера)",
@@ -838,6 +1006,16 @@ const OPB_I18N = {
     loadFailHint: "Название должно точно совпадать с результатами поиска (например, «fuchsia triphylla»).",
     notTranslated: "(ещё не переведено – оригинальные данные)",
     rollFail: "Не удалось загрузить случайное растение",
+    // ── NEU in v6.7 ──
+    inject: "🔌 Инжект",
+    injectTitle: "Перевести описания ухода на выбранный язык (сначала кэш, иначе ИИ) и внедрить в Flower-карты",
+    injectBusy: "🔌 Инжект…",
+    injectDone: (l, ents, viaCache) => "✓ " + l + (viaCache ? " · кэш" : " · ИИ") + " → " + ents,
+    injectSavedNoEnt: "✓ Перевод сохранён – сущность Flower-карты этого вида не найдена.",
+    injectFail: "⚠ Инжект не выполнен – оригинальный текст остаётся видимым.",
+    injectNoInjector: "⚠ Care-Inject не установлен – нет openplantbook-care-injector.js (inject_translations: false? жёсткое обновление?)",
+    trTimeout: "⚠ Тайм-аут – агент перевода не ответил.",
+    cacheBadge: (l) => "✓ из кэша (" + l + ")",
   },
   zh: {
     placeholder: "搜索植物…（例如：龟背竹）",
@@ -920,6 +1098,16 @@ const OPB_I18N = {
     loadFailHint: "名称必须与搜索结果完全一致（例如 fuchsia triphylla）。",
     notTranslated: "（尚未翻译 – 显示原始数据）",
     rollFail: "无法加载随机植物",
+    // ── NEU in v6.7 ──
+    inject: "🔌 注入",
+    injectTitle: "将护理说明翻译为所选语言（优先缓存，否则 AI）并注入到 Flower 卡片",
+    injectBusy: "🔌 注入中…",
+    injectDone: (l, ents, viaCache) => "✓ " + l + (viaCache ? " · 缓存" : " · AI") + " → " + ents,
+    injectSavedNoEnt: "✓ 翻译已保存 – 未找到该物种的 Flower 卡片实体。",
+    injectFail: "⚠ 注入失败 – 仍显示原文。",
+    injectNoInjector: "⚠ Care-Inject 未安装 – 缺少 openplantbook-care-injector.js（inject_translations: false？强制刷新？）",
+    trTimeout: "⚠ 超时 – 翻译代理未响应。",
+    cacheBadge: (l) => "✓ 来自缓存（" + l + "）",
   },
   en: {
     placeholder: "Search plant… (e.g. Diphylleia)",
@@ -1002,6 +1190,16 @@ const OPB_I18N = {
     loadFailHint: "The name must match the search results exactly (e.g. 'fuchsia triphylla').",
     notTranslated: "(not yet translated – original data)",
     rollFail: "Could not load the random plant",
+    // ── NEW in v6.7 ──
+    inject: "🔌 Inject",
+    injectTitle: "Translate the care notes into the selected language (cache first, else AI) and inject them into the flower cards",
+    injectBusy: "🔌 Injecting…",
+    injectDone: (l, ents, viaCache) => "✓ " + l + (viaCache ? " · cache" : " · AI") + " → " + ents,
+    injectSavedNoEnt: "✓ Translation saved – no flower-card entity of this species found.",
+    injectFail: "⚠ Inject failed – original text remains visible.",
+    injectNoInjector: "⚠ Care-Inject not installed – openplantbook-care-injector.js missing (inject_translations: false? hard refresh?)",
+    trTimeout: "⚠ Timeout – the translation agent did not respond.",
+    cacheBadge: (l) => "✓ from cache (" + l + ")",
   },
   fr: {
     placeholder: "Rechercher une plante… (ex. Diphylleia)",
@@ -1085,6 +1283,16 @@ const OPB_I18N = {
     loadFailHint: "Le nom doit correspondre exactement aux résultats de recherche (p. ex. « fuchsia triphylla »).",
     notTranslated: "(non encore traduit – données d'origine)",
     rollFail: "Impossible de charger la plante aléatoire",
+    // ── NOUVEAU v6.7 ──
+    inject: "🔌 Injecter",
+    injectTitle: "Traduire les conseils de soins dans la langue choisie (cache d'abord, sinon IA) et les injecter dans les Flower-Cards",
+    injectBusy: "🔌 Injection…",
+    injectDone: (l, ents, viaCache) => "✓ " + l + (viaCache ? " · cache" : " · IA") + " → " + ents,
+    injectSavedNoEnt: "✓ Traduction enregistrée – aucune entité Flower-Card de cette espèce trouvée.",
+    injectFail: "⚠ Échec de l'injection – le texte original reste visible.",
+    injectNoInjector: "⚠ Care-Inject non installé – openplantbook-care-injector.js manquant (inject_translations : false ? rafraîchissement forcé ?)",
+    trTimeout: "⚠ Délai dépassé – l'agent de traduction n'a pas répondu.",
+    cacheBadge: (l) => "✓ du cache (" + l + ")",
   },
   es: {
     placeholder: "Buscar planta… (p. ej. Diphylleia)",
@@ -1167,6 +1375,16 @@ const OPB_I18N = {
     loadFailHint: "El nombre debe coincidir exactamente con los resultados de búsqueda (p. ej. «fuchsia triphylla»).",
     notTranslated: "(aún sin traducir – datos originales)",
     rollFail: "No se pudo cargar la planta aleatoria",
+    // ── NUEVO en v6.7 ──
+    inject: "🔌 Inyectar",
+    injectTitle: "Traducir los consejos de cuidado al idioma elegido (caché primero, si no IA) e inyectarlos en las Flower-Cards",
+    injectBusy: "🔌 Inyectando…",
+    injectDone: (l, ents, viaCache) => "✓ " + l + (viaCache ? " · caché" : " · IA") + " → " + ents,
+    injectSavedNoEnt: "✓ Traducción guardada – no se encontró ninguna entidad Flower-Card de esta especie.",
+    injectFail: "⚠ Error al inyectar – el texto original sigue visible.",
+    injectNoInjector: "⚠ Care-Inject no instalado – falta openplantbook-care-injector.js (¿inject_translations: false? ¿refresco forzado?)",
+    trTimeout: "⚠ Tiempo de espera agotado – el agente de traducción no respondió.",
+    cacheBadge: (l) => "✓ de la caché (" + l + ")",
   },
   pt: {
     placeholder: "Pesquisar planta… (ex.: Diphylleia)",
@@ -1249,6 +1467,16 @@ const OPB_I18N = {
     loadFailHint: "O nome deve corresponder exatamente aos resultados da pesquisa (ex.: 'fuchsia triphylla').",
     notTranslated: "(ainda não traduzido – dados originais)",
     rollFail: "Não foi possível carregar a planta aleatória",
+    // ── NOVO em v6.7 ──
+    inject: "🔌 Injetar",
+    injectTitle: "Traduzir as dicas de cuidado para o idioma escolhido (cache primeiro, senão IA) e injetá-las nas Flower-Cards",
+    injectBusy: "🔌 Injetando…",
+    injectDone: (l, ents, viaCache) => "✓ " + l + (viaCache ? " · cache" : " · IA") + " → " + ents,
+    injectSavedNoEnt: "✓ Tradução salva – nenhuma entidade Flower-Card desta espécie encontrada.",
+    injectFail: "⚠ Falha ao injetar – o texto original permanece visível.",
+    injectNoInjector: "⚠ Care-Inject não instalado – openplantbook-care-injector.js ausente (inject_translations: false? recarregar?)",
+    trTimeout: "⚠ Tempo esgotado – o agente de tradução não respondeu.",
+    cacheBadge: (l) => "✓ do cache (" + l + ")",
   },
 };
 /* Sprach-Auflösung. v6.2.1: "auto" = SYSTEM-Sprache – zuerst die
@@ -2396,13 +2624,17 @@ const OPB_CSS = `
     background: transparent; color: inherit; font-size: .8em; padding: 2px 8px;
     cursor: pointer; margin-left: 8px; }
   .opb-tr-btn:hover { border-color: var(--primary-color, #03a9f4); }
-  /* v6: "Neu übersetzen" – BLAUER Kreis mit Pfeil (⟳);
-     v6.3 (C3): Pfeil VERGRÖSSERT (30-px-Kreis + deutlich größerer Pfeil) */
-  .opb-tr-force { border-radius: 50%; width: 30px; height: 30px; padding: 0;
-    color: var(--primary-color, #03a9f4); border-color: var(--primary-color, #03a9f4);
-    font-weight: bold; font-size: 1.15em; line-height: 1; vertical-align: middle; }
+  /* v6.7: "Neu übersetzen" – KEIN Kreis mehr: rechteckiger Rahmen wie die
+     Knöpfe der Pflanzenkarte (6px, grauer Rand + Blau bei Hover), blauer
+     Pfeil als SVG (OPB_SVG_REFRESH). (v6–v6.6: blauer 30-px-Kreis mit ⟳.) */
+  .opb-tr-force { border-radius: 6px; padding: 2px 6px; line-height: 1;
+    display: inline-flex; align-items: center; vertical-align: middle; }
+  .opb-tr-force:hover { border-color: #2196f3; }
+  .opb-tr-force svg { display: block; }
   .opb-tr-busy { font-size: .8em; opacity: .7; margin-left: 8px; font-style: italic; }
   .opb-tr-fail { font-size: .85em; color: #e67e22; margin: 4px 0; }
+  /* v6.7: Inject-Feedback (Erfolg) – dezentes Grün wie der Kopieren-Knopf */
+  .opb-tr-ok { font-size: .85em; color: #4caf50; margin: 4px 0; }
   /* v6.3 (A3): dezenter Hinweis, wenn kein Translation-Layer aktiv ist –
      die Originaldaten der API bleiben der harte, permanente Fallback */
   .opb-tr-note { font-size: .8em; opacity: .65; font-style: italic; margin: 2px 0; }
@@ -2697,13 +2929,21 @@ function opbDetailHtml(hass, species, lang, opts, snapshot) {
       html += ' <span class="opb-tr-busy">⏳ ' + opbEsc(t.translating) + '</span>';
     } else if (opts.onTranslate && showTranslate) {
       html += ' <button class="opb-tr-btn">' + opbEsc(t.translate) + '</button>';
-      // v6: ⟳ "Neu übersetzen" – NUR wenn die aktuelle Übersetzung aus dem
-      // CACHE stammt (force ignoriert den Cache und requestet neu; gegen
-      // verstümmelte/sperrige Cache-Einträge)
-      if (opts.force) {
-        html += ' <button class="opb-tr-btn opb-tr-force" title="'
-          + opbEsc(t.forceTranslate) + '">⟳</button>';
-      }
+      // v6.7: ⟳ "Neu übersetzen" IMMER sichtbar (nicht mehr nur bei
+      // Cache-Herkunft – das wirkte wie ein "toter" erster Klick). Rahmen
+      // rechteckig wie die Knöpfe der Pflanzenkarte, blauer Pfeil-SVG.
+      // ⟳ = erzwungene KI-Neuübersetzung (Cache ignorieren).
+      html += ' <button class="opb-tr-btn opb-tr-force" title="'
+        + opbEsc(t.forceTranslate) + '">' + OPB_SVG_REFRESH + '</button>';
+    }
+    // v6.7: 🔌 Inject in die Flower-Cards (Care-Texte übersetzen + über den
+    // Care-Injector in die plant.*-Entitäten spiegeln). Der Aufrufer setzt
+    // onInject nur, wenn der Injector geladen ist (oder inject_button:true).
+    if (opts.injecting) {
+      html += ' <span class="opb-tr-busy">' + opbEsc(t.injectBusy) + '</span>';
+    } else if (opts.onInject) {
+      html += ' <button class="opb-tr-btn opb-inject-btn" title="'
+        + opbEsc(t.injectTitle) + '">' + opbEsc(t.inject) + '</button>';
     }
     // v6.2: 📋 Kopieren – neben Übersetzen/⟳ (Wiki-Detailansicht UND Modal)
     if (opts.onCopy && showCopy) {
@@ -2716,6 +2956,12 @@ function opbDetailHtml(hass, species, lang, opts, snapshot) {
     if (careHtml && !hasTr) {
       html += '<div class="opb-tr-note">' + opbEsc(t.notTranslated) + "</div>";
     }
+    // v6.7: Cache-Badge – sichtbarer Beweis, dass die Übersetzung aus dem
+    // Cache kam (KEIN LLM-Call). Alle Sprachen liegen pro "pid|lang" im
+    // Cache; frische Treffer werden beim Öffnen/Sprachwechsel SOFORT angewendet.
+    if (careHtml && hasTr && opts.transFromCache) {
+      html += '<div class="opb-tr-note">' + opbEsc(t.cacheBadge(langR.toUpperCase())) + "</div>";
+    }
     // v6.2: TEIL-Übersetzung sichtbar machen (fehlende Care-Felder benennen)
     if (opts.partialMissing && opts.partialMissing.length) {
       const missLabels = opts.partialMissing.map((k) => t.careLabels[k] || k);
@@ -2723,7 +2969,14 @@ function opbDetailHtml(hass, species, lang, opts, snapshot) {
     }
     // Fallback transparent machen: Original + klare Statusmeldung
     if (opts.error) {
-      html += '<div class="opb-tr-fail">⚠ ' + opbEsc(t.translateFail) + '</div>';
+      const errTxt = opts.errorCode === "timeout" ? t.trTimeout : t.translateFail;
+      html += '<div class="opb-tr-fail">⚠ ' + opbEsc(errTxt) + '</div>';
+    }
+    // v6.7: Inject-Feedback (✓ getroffene Entitäten / ⚠ Fehler) – läuft
+    // nach OPB_INJECT_MSG_MS automatisch aus (Aufrufer rendert neu).
+    if (opts.injectMsg && Date.now() - (opts.injectMsg.ts || 0) < OPB_INJECT_MSG_MS) {
+      html += '<div class="' + (opts.injectMsg.ok ? "opb-tr-ok" : "opb-tr-fail")
+        + '">' + opbEsc(opts.injectMsg.text) + "</div>";
     }
   }
   return html;
@@ -2768,8 +3021,16 @@ function opbRenderModal() {
     translations: opbModal.translations,
     translating: opbModal.translating,
     error: opbModal.error,
-    force: !!opbModal.transFromCache, // v6: ⟳ nur bei Cache-Herkunft
+    errorCode: opbModal.errorCode || null, // v6.7: "timeout" → Sondermeldung
+    // v6.7: ⟳ ist immer sichtbar; transFromCache steuert nur das Cache-Badge
+    transFromCache: !!opbModal.transFromCache,
     partialMissing: partialMissing,
+    // v6.7: 🔌 Inject (Flower-Cards) – sichtbar, wenn Injector geladen ist
+    // (Config inject_button: false = verborgen; true = erzwingen)
+    injecting: !!opbModal.injectBusy,
+    injectMsg: opbModal.injectMsg,
+    onInject: (window.__openplantbookCareInjector || cfg.inject_button === true)
+      ? () => opbModalInject() : null,
     // v6.2: Button-Sichtbarkeit aus der Karten-Config (Default: an)
     showTranslate: cfg.show_translate !== false,
     showCopy: cfg.show_copy_button !== false,
@@ -2781,6 +3042,9 @@ function opbRenderModal() {
   if (btn) btn.onclick = () => opbModalTranslate();
   const fbtn = content.querySelector(".opb-tr-force");
   if (fbtn) fbtn.onclick = () => opbModalTranslate(true);
+  // v6.7: 🔌 Inject-Knopf (Modal)
+  const ibtn = content.querySelector(".opb-inject-btn");
+  if (ibtn) ibtn.onclick = () => opbModalInject();
   // v6.2: 📋 Kopieren (Plaintext-Block; Fallback für Insecure Context)
   const cbtn = content.querySelector(".opb-copy-btn");
   if (cbtn) {
@@ -2807,14 +3071,16 @@ function opbModalTranslate(force) {
   const partial = !!(fresh && hit.partial);
   if (!force && fresh && !partial) {
     opbModal.translations = hit.map || {};
-    opbModal.transFromCache = true; // v6: ⟳-Button erscheint (Cache-Herkunft)
+    opbModal.transFromCache = true; // v6.7: Cache-Badge (⟳ ist immer sichtbar)
     opbApplyNamesToLibrary(pid, lang); // e.display nachziehen (falls nicht renamed)
     opbModal.error = false;
+    opbModal.errorCode = null;
     opbRenderModal();
     return;
   }
   opbModal.translating = true;
   opbModal.error = false;
+  opbModal.errorCode = null; // v6.7
   console.debug("[openplantbook] Modal-Übersetzung start: " + pid + "|" + lang
     + (force ? " (force)" : "") + (partial ? " (partial)" : ""));
   // v6.3 (C2): Render-Fehler dürfen den busy-State nie hängen lassen
@@ -2823,8 +3089,11 @@ function opbModalTranslate(force) {
   }
   const agent = opbModal.config && opbModal.config.agent;
   const task = partial
-    ? opbCompleteTranslation(hass, pid, lang, { agent: agent })
-    : opbTranslateCareTolerant(hass, pid, lang, { agent: agent }) // zweistufig (v5)
+    ? opbWithTimeout(opbCompleteTranslation(hass, pid, lang, { agent: agent }),
+        OPB_TR_TIMEOUT_MS, "modal")
+    : opbWithTimeout(
+        opbTranslateCareTolerant(hass, pid, lang, { agent: agent }), // zweistufig (v5)
+        OPB_TR_TIMEOUT_MS, "modal")
         .then((r) => {
           opbStoreTranslation(pid, lang, r, Object.keys(opbCareSourceTexts(hass, pid)));
           return r;
@@ -2836,7 +3105,10 @@ function opbModalTranslate(force) {
     })
     .catch((e) => {
       console.warn("[openplantbook] Modal-Übersetzung fehlgeschlagen:", e);
-      if (opbModal && opbModal.species === pid) opbModal.error = true;
+      if (opbModal && opbModal.species === pid) {
+        opbModal.error = true;
+        opbModal.errorCode = (e && e.code === "timeout") ? "timeout" : null; // v6.7
+      }
     })
     .finally(() => {
       // v6.3 (C2): busy-Flag IMMER zurücksetzen – Re-Klick nach Fehler möglich
@@ -2846,6 +3118,53 @@ function opbModalTranslate(force) {
         console.debug("[openplantbook] Modal-Render-Fehler nach Übersetzung:", e);
       }
     });
+}
+
+/* v6.7: 🔌 Inject (Modal): Übersetzt die Care-Texte der geöffneten Pflanze
+   in die Modal-Sprache (Cache → KI) und injiziert sie über den Care-
+   Injector in die Flower-Cards (plant.*-Entitäten mit care_*-Attributen).
+   Sprache = Laufzeit-Dropdown. Feedback: getroffene Entitäten. */
+function opbModalInject() {
+  if (!opbModal) return;
+  if (opbModal.injectBusy || opbModal.translating) {
+    console.debug("[openplantbook] Modal-Inject ignoriert (Inject/Übersetzung läuft).");
+    return;
+  }
+  const hass = opbModal.hass, pid = opbModal.species, lang = opbModal.lang;
+  const t = OPB_I18N[opbResolveLang(hass, lang)] || OPB_I18N.en;
+  opbModal.injectBusy = true;
+  opbModal.injectMsg = null;
+  try { opbRenderModal(); } catch (e) { /* Render-Fehler ≠ Inject-Fehler */ }
+  opbInjectCare(hass, pid, lang, {
+    agent: opbModal.config && opbModal.config.agent,
+  }).then((res) => {
+    if (!opbModal || opbModal.species !== pid) return;
+    opbModal.injectBusy = false;
+    opbModal.injectMsg = { ok: true, ts: Date.now(), text: opbInjectDoneText(t, res) };
+    opbModal.transFromCache = res.src === "cache"; // Badge nachziehen
+    if (res.map && Object.keys(res.map).length) opbModal.translations = res.map;
+    opbRenderModal();
+    opbScheduleModalInjectClear(pid);
+  }).catch((e) => {
+    console.warn("[openplantbook] Modal-Inject fehlgeschlagen:", e);
+    if (!opbModal || opbModal.species !== pid) return;
+    opbModal.injectBusy = false;
+    opbModal.injectMsg = { ok: false, ts: Date.now(), text: opbInjectFailText(t, e) };
+    opbRenderModal();
+    opbScheduleModalInjectClear(pid);
+  });
+}
+
+let opbInjectMsgTimer = null; // v6.7: Modal-Feedback automatisch ausblenden
+function opbScheduleModalInjectClear(pid) {
+  if (opbInjectMsgTimer) clearTimeout(opbInjectMsgTimer);
+  opbInjectMsgTimer = setTimeout(() => {
+    opbInjectMsgTimer = null;
+    if (opbModal && opbModal.species === pid && opbModal.injectMsg) {
+      opbModal.injectMsg = null;
+      try { opbRenderModal(); } catch (e) { /* egal */ }
+    }
+  }, OPB_INJECT_MSG_MS + 500);
 }
 
 function opbOpenModal(hass, species, cfg) {
@@ -2858,7 +3177,9 @@ function opbOpenModal(hass, species, cfg) {
     lang: opbResolveLang(hass, opbEffectiveLang(cfg)),
     config: cfg,
     translations: {}, translating: false, error: false,
+    errorCode: null, // v6.7: "timeout" → sichtbare Zeitüberschreitungs-Meldung
     transFromCache: false, // v6: aktuelle Übersetzung stammt aus dem Cache?
+    injectBusy: false, injectMsg: null, // v6.7: 🔌 Inject-Status
   };
   const overlay = document.createElement("div");
   overlay.id = "opb-wiki-overlay";
@@ -2903,7 +3224,11 @@ class OpenPlantbookWikiCard extends HTMLElement {
     this._trTried = {};      // translate_auto: schon versucht pro pid|lang
     this._clearArmed = false;  // zweistufige Löschbestätigung "Verlauf"
     this._clearTimer = null;   // Timeout zurück auf "Verlauf löschen"
-    this._trFromCache = {};    // v6: pid|lang → Übersetzung kam aus dem Cache (⟳)
+    this._trFromCache = {};    // v6.7: pid|lang → Übersetzung kam aus dem Cache (Badge)
+    this._injectBusy = null;   // v6.7: key, dessen 🔌-Inject gerade läuft
+    this._injectMsg = null;    // v6.7: Inject-Feedback {key, ok, text, ts}
+    this._injectMsgTimer = null;
+    this._trErrCode = null;    // v6.7: "timeout" → sichtbare Zeitüberschreitungs-Meldung
     this._cacheClearArmed = false; // v6: zweistufige Bestätigung "🗑 Cache löschen"
     this._cacheClearTimer = null;
     this._langOptsSig = null;    // v6.2: Dropdown-Optionen nur bei echter Änderung neu bauen
@@ -3145,11 +3470,14 @@ class OpenPlantbookWikiCard extends HTMLElement {
         opbSaveLang(v);
       }
       this._trTried = {}; // ggf. andere effektive Sprache → Übersetzungen neu erlauben
+      this._injectMsg = null; // v6.7: altes Inject-Feedback (andere Sprache) stirbt
       if (opbModal) {
         opbModal.lang = opbResolveLang(this._hass, opbEffectiveLang(this._config));
         opbModal.translations = {};
         opbModal.error = false;
+        opbModal.errorCode = null; // v6.7
         opbModal.transFromCache = false; // v6: neue Sprache → kein ⟳-Zustand
+        opbModal.injectMsg = null; // v6.7
         opbRenderModal();
       }
       this._render();
@@ -3184,6 +3512,7 @@ class OpenPlantbookWikiCard extends HTMLElement {
       this._cached = null; this._cachedKey = null;
       this._transMap = {}; this._trErrKey = null;
       this._trFromCache = {}; this._trTried = {};
+      this._injectBusy = null; this._injectMsg = null; this._trErrCode = null; // v6.7
       this._searchErr = null; this._shortQuery = false; // v6.3
       this._render();
     };
@@ -3652,13 +3981,15 @@ class OpenPlantbookWikiCard extends HTMLElement {
       // Kompletter, frischer Cache-Treffer → ohne Request anzeigen
       this._transMap[key] = hit.map || {};
       this._trErrKey = null;
-      this._trFromCache[key] = true; // v6: ⟳ erscheint (Cache-Herkunft)
+      this._trErrCode = null;
+      this._trFromCache[key] = true; // v6.7: Cache-Badge (⟳ ist immer sichtbar)
       opbApplyNamesToLibrary(pid, lang); // e.display nachziehen (falls nicht renamed)
       this._render();
       return;
     }
     this._trBusy = key;
     this._trErrKey = null;
+    this._trErrCode = null; // v6.7
     console.debug("[openplantbook] Übersetzung start: " + key
       + (force ? " (force)" : "") + (fresh && hit.partial ? " (partial)" : ""));
     // v6.3 (C2): Render-Fehler dürfen das busy-Flag NIEMALS hängen lassen –
@@ -3672,14 +4003,18 @@ class OpenPlantbookWikiCard extends HTMLElement {
         // v6.2: TEIL-Übersetzung im Cache → Übersetzen-Button UND ⟳-Force
         // brechen nicht alles weg, sondern fordern NUR die fehlenden Care-
         // Felder nach (Stufe 2 gezielt; Vorhandenes bleibt erhalten)
-        r = await opbCompleteTranslation(this._hass, pid, lang, { agent: this._config.agent });
+        r = await opbWithTimeout(
+          opbCompleteTranslation(this._hass, pid, lang, { agent: this._config.agent }),
+          OPB_TR_TIMEOUT_MS, "wiki");
         this._trFromCache[key] = true; // Teile stammen aus dem Cache
       } else {
-        r = await opbTranslateCareTolerant(this._hass, pid, lang, { agent: this._config.agent }); // zweistufig (v5)
+        r = await opbWithTimeout(
+          opbTranslateCareTolerant(this._hass, pid, lang, { agent: this._config.agent }), // zweistufig (v5)
+          OPB_TR_TIMEOUT_MS, "wiki");
         // v6.2: expected-Felder mitgeben → LLM liefert nur Namen = partial
         // (statt "fertig") → UI-Hinweis + gezielter Nach-Forder
         opbStoreTranslation(pid, lang, r, Object.keys(opbCareSourceTexts(this._hass, pid)));
-        this._trFromCache[key] = false; // v6: frisches Ergebnis, kein Cache
+        this._trFromCache[key] = false; // v6.7: frisches Ergebnis (kein Cache)
       }
       this._transMap[key] = (r && r.map) || {};
       console.debug("[openplantbook] Übersetzung fertig: " + key);
@@ -3687,6 +4022,7 @@ class OpenPlantbookWikiCard extends HTMLElement {
       // Nie stillschweigend: Original bleibt sichtbar + Statusmeldung (i18n)
       console.warn("[openplantbook] Übersetzung fehlgeschlagen:", e);
       this._trErrKey = key;
+      this._trErrCode = (e && e.code === "timeout") ? "timeout" : null; // v6.7
     } finally {
       // v6.3 (C2): busy-Flag IMMER zurücksetzen (nur wenn es noch diesem Lauf
       // gehört) – kein "Haken" mehr, Re-Klick nach Fehler ist immer möglich.
@@ -3695,6 +4031,56 @@ class OpenPlantbookWikiCard extends HTMLElement {
         console.debug("[openplantbook] Render-Fehler nach Übersetzung:", e);
       }
     }
+  }
+
+  /* v6.7: 🔌 Inject (Detailansicht): Care-Texte in die UI-Sprache übersetzen
+     (Cache → KI) und über den Care-Injector in die Flower-Cards
+     (plant.*-Entitäten mit care_*-Attributen) spiegeln. Feedback: welche
+     Entitäten getroffen wurden (z. B. plant.geldbaum_mama). */
+  async _injectNow(pid, lang) {
+    const key = pid + "|" + lang;
+    if (this._injectBusy === key || this._trBusy === key) {
+      console.debug("[openplantbook] Inject ignoriert (läuft bereits): " + key);
+      return;
+    }
+    const t = opbGetT(this._hass, opbEffectiveLang(this._config));
+    this._injectBusy = key;
+    this._injectMsg = null;
+    try { this._render(); } catch (e) { /* Render-Fehler ≠ Inject-Fehler */ }
+    try {
+      const res = await opbInjectCare(this._hass, pid, lang, {
+        agent: this._config.agent,
+        cacheDays: opbCacheDays(this._config),
+      });
+      if (this._injectBusy !== key) return; // zwischenzeitlich beendet?
+      this._injectMsg = { key: key, ok: true, ts: Date.now(),
+        text: opbInjectDoneText(t, res) };
+      this._trFromCache[key] = res.src === "cache"; // Badge nachziehen
+      if (res.map && Object.keys(res.map).length) this._transMap[key] = res.map;
+      console.info("[openplantbook] Inject fertig: " + key
+        + " → " + (res.entities.join(", ") || "(keine Flower-Card-Entität)"));
+    } catch (e) {
+      console.warn("[openplantbook] Inject fehlgeschlagen (" + key + "):", e);
+      this._injectMsg = { key: key, ok: false, ts: Date.now(),
+        text: opbInjectFailText(t, e) };
+    } finally {
+      if (this._injectBusy === key) this._injectBusy = null;
+      try { this._render(); } catch (e2) {
+        console.debug("[openplantbook] Render-Fehler nach Inject:", e2);
+      }
+      this._scheduleInjectMsgClear();
+    }
+  }
+
+  /* v6.7: Inject-Feedback nach ~15 s automatisch ausblenden */
+  _scheduleInjectMsgClear() {
+    const self = this;
+    if (this._injectMsgTimer) clearTimeout(this._injectMsgTimer);
+    this._injectMsgTimer = setTimeout(() => {
+      self._injectMsgTimer = null;
+      self._injectMsg = null;
+      try { self._render(); } catch (e) { /* egal */ }
+    }, OPB_INJECT_MSG_MS + 500);
   }
 
   _render() {
@@ -3779,8 +4165,19 @@ class OpenPlantbookWikiCard extends HTMLElement {
           translations: shownMap,
           translating: this._trBusy === key,
           error: this._trErrKey === key,
-          force: !!this._trFromCache[key], // v6: ⟳ nur bei Cache-Herkunft
+          errorCode: this._trErrCode, // v6.7: "timeout" → Sondermeldung
+          // v6.7: ⟳ ist immer sichtbar; transFromCache steuert nur das Badge
+          transFromCache: !!this._trFromCache[key],
           partialMissing: partialMissing,
+          // v6.7: 🔌 Inject in die Flower-Cards (Auto: wenn Injector geladen;
+          // inject_button: true/false erzwingt/verbirgt den Knopf)
+          injecting: this._injectBusy === key,
+          injectMsg: (this._injectMsg && this._injectMsg.key === key)
+            ? this._injectMsg : null,
+          onInject: (this._config.inject_button === true
+              || (this._config.inject_button !== false
+                  && !!window.__openplantbookCareInjector))
+            ? () => this._injectNow(pid, langR) : null,
           showCopy: this._config.show_copy_button !== false, // v6.2 (Default an)
           onTranslate: () => this._translate(pid, langR),
           onCopy: () => opbBuildPlantText(this._hass, pid, langR, this._transMap[key] || {}),
@@ -3791,9 +4188,12 @@ class OpenPlantbookWikiCard extends HTMLElement {
       };
       const trBtn = detailEl.querySelector(".opb-tr-btn:not(.opb-tr-force)");
       if (trBtn) trBtn.onclick = () => this._translate(pid, langR);
-      // v6: ⟳ "Neu übersetzen" (force – ignoriert den Cache)
+      // v6.7: ⟳ "Neu übersetzen" (force – ignoriert den Cache) – immer sichtbar
       const trF = detailEl.querySelector(".opb-tr-force");
       if (trF) trF.onclick = () => this._translate(pid, langR, true);
+      // v6.7: 🔌 Inject-Knopf (Detailansicht)
+      const ijBtn = detailEl.querySelector(".opb-inject-btn");
+      if (ijBtn) ijBtn.onclick = () => this._injectNow(pid, langR);
       // v6.2: 📋 Kopieren (Plaintext-Block; Fallback für Insecure Context)
       const cpBtn = detailEl.querySelector(".opb-copy-btn");
       if (cpBtn) {
@@ -5097,15 +5497,22 @@ window.__opbTestHooks = {
   upsert: opbLibraryUpsert,
   cacheLoad: opbCacheLoad,
   cacheSave: opbCacheSave,
+  // v6.7: Inject-Bausteine für den Test-Harness
+  withTimeout: opbWithTimeout,
+  injectCare: opbInjectCare,
+  injectFindEntities: opbInjectFindEntities,
+  injectDoneText: opbInjectDoneText,
+  injectFailText: opbInjectFailText,
+  detailHtml: opbDetailHtml,
   rlActive: opbRLActive,
   rlUntil: function () { return opbRLUntil; },
   rlIsRateErr: opbRLIsRateErr,
   rlBlock: function (ms) { opbRLUntil = Date.now() + (ms || 90000); },
 };
 
-/* Diagnose-Marker (v6.6): In der Browser-Konsole `window.__openplantbookVersion`
-   prüfen – muss "6.6.0" sein. Steht dort undefined/6.5/6.4/6.3/6.2/6.1/6.0/5.2
-   (oder fehlt der Log "v6.6.0 geladen"), dann lädt HA noch ein ALTES Resource
+/* Diagnose-Marker (v6.7): In der Browser-Konsole `window.__openplantbookVersion`
+   prüfen – muss "6.7.0" sein. Steht dort undefined/6.6/6.5/6.4/6.3/6.2/6.1/6.0/5.2
+   (oder fehlt der Log "v6.7.0 geladen"), dann lädt HA noch ein ALTES Resource
    bzw. der Browser-Cache liefert eines → Resource austauschen + Hardrefresh. */
 window.__openplantbookVersion = OPB_VERSION;
-console.info("%c OpenPlantbook-Wiki-Cards v6.6.0 geladen ", "color:#4caf50;font-weight:bold");
+console.info("%c OpenPlantbook-Wiki-Cards v6.7.0 geladen ", "color:#4caf50;font-weight:bold");

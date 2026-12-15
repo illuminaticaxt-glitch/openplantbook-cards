@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Cards v6.7 – Test-Harness (⟳ immer sichtbar, Cache-Badge, 🔌 Inject)</title>
+</head>
+<body>
+<h2>OpenPlantbook Cards v6.7 – ⟳/Cache-Badge/Inject-Test</h2>
+<pre id="results">läuft…</pre>
+
+<script>
+/* Fake-Storage, falls localStorage blockiert ist */
+(function () {
+  try { localStorage.setItem("__p", "1"); localStorage.removeItem("__p"); }
+  catch (e) {
+    const mem = {};
+    Object.defineProperty(window, "localStorage", { value: {
+      getItem: (k) => (k in mem ? mem[k] : null),
+      setItem: (k, v) => { mem[k] = String(v); },
+      removeItem: (k) => { delete mem[k]; },
+      clear: () => { Object.keys(mem).forEach((k) => delete mem[k]); },
+    }, configurable: true });
+  }
+})();
+
+/* ── Fixture: Echte Server-Shape von 192.168.178.11 (Geldbaum Mama) ── */
+const PLANT_GELDBAUM = {
+  entity_id: "plant.geldbaum_mama",
+  state: "ok",
+  last_updated: "2026-12-15T10:00:00.000000+00:00",
+  context: { id: "ctx-gm", parent_id: null, user_id: null },
+  attributes: {
+    friendly_name: "Geldbaum mama",
+    species: "Crassula ovata",
+    species_original: "crassula ovata",
+    care_watering: "Drought-resistant; water when soil is dry; reduce watering in summer.",
+    care_sunlight: "Likes light, tolerates half-shade, dorms in hot summers, place in scattered light",
+    care_soil: "Peat and akadama mixed in a 3:1 ratio",
+    care_pruning: "Remove dead and rotten parts timely.",
+    care_fertilization: "Dilute fertilizers as directed; apply monthly in spring and autumn.",
+  },
+};
+/* openplantbook.*-Arten-Entität (Quelle für die Wiki-Karte): care-Felder OHNE care_-Präfix */
+const SPECIES_CRASSULA = {
+  entity_id: "openplantbook.crassula_ovata",
+  state: "Crassula ovata",
+  last_updated: "2026-12-15T03:00:00.000000+00:00",
+  context: { id: "ctx-cra", parent_id: null, user_id: null },
+  attributes: {
+    pid: "crassula ovata", display_pid: "Crassula ovata", alias: "crassula ovata",
+    category: "Crassulaceae",
+    common_names: [],
+    sunlight: "Likes light, tolerates half-shade, dorms in hot summers, place in scattered light",
+    fertilization: "Dilute fertilizers as directed; apply monthly in spring and autumn.",
+    soil: "Peat and akadama mixed in a 3:1 ratio",
+    pruning: "Remove dead and rotten parts timely.",
+    watering: "Drought-resistant; water when soil is dry; reduce watering in summer.",
+    image_url: "/local/images/plants/crassula ovata.jpg",
+    max_temp: 35, min_temp: 8,
+  },
+};
+const SENSOR_TEST = {
+  entity_id: "sensor.test", state: "21.5",
+  last_updated: "2026-12-15T10:00:00.000000+00:00",
+  context: { id: "ctx-s", parent_id: null, user_id: null },
+  attributes: { unit_of_measurement: "°C" },
+};
+
+window.__llmCalls = [];
+function mkHass(states, llmPayload) {
+  return {
+    states: states || {},
+    language: "de",
+    callService: function () { return Promise.resolve({}); },
+    callWS: function (msg) {
+      window.__llmCalls.push(msg);
+      const payload = llmPayload || {
+        watering: "Trockenheitsverträglich; gießen, wenn die Erde trocken ist; im Sommer weniger gießen.",
+        sunlight: "Liebt Licht, verträgt Halbschatten; im Hochsommer Ruhepause; an hellem, halbschattigem Platz platzieren.",
+        soil: "Torf und Akadama im Mischverhältnis 3:1",
+        pruning: "Kranke und vertrocknete Teile zeitnah entfernen.",
+        fertilization: "Dünger wie angegeben verdünnen; monatlich im Frühling und Herbst geben.",
+        common_names: ["Geldbaum", "Glücksbaum"],
+      };
+      return Promise.resolve({
+        response: { speech: { plain: { speech: JSON.stringify(payload) } } },
+      });
+    },
+  };
+}
+function resetCache() {
+  localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+    library: {}, favorites: {}, translations: {}, names: {}, history: [],
+  }));
+  localStorage.removeItem("opb_wiki_lang");
+}
+function getCache() { return JSON.parse(localStorage.getItem("opb_wiki_cache_v2") || "{}"); }
+
+/* ── Injector + Wiki-Karte laden (Reihenfolge wie auf dem echten Dashboard) ── */
+let loadedWiki = false, loadedInject = false;
+const s0 = document.createElement("script");
+s0.src = "../openplantbook-care-injector.js";
+s0.onload = function () { loadedInject = true; };
+s0.onerror = function () { window.__injectLoadError = true; };
+document.head.appendChild(s0);
+
+const s1 = document.createElement("script");
+s1.src = "../openplantbook-wiki-card.js";
+s1.onload = function () { loadedWiki = true; setTimeout(runTests, 120); };
+s1.onerror = function () { document.getElementById("results").textContent = "wiki-card nicht geladen"; };
+document.head.appendChild(s1);
+
+async function runTests() {
+  const R = [];
+  const ok = (name, cond, info) => R.push({ name: name, pass: !!cond, info: info || "" });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const H = window.__opbTestHooks || {};
+  try {
+    /* ── T0: Laden + Versionen ── */
+    ok("T00 wiki-card + injector geladen", loadedWiki && !window.__wikiLoadError
+       && loadedInject && !window.__injectLoadError);
+    ok("T01 Version-Marker wiki 6.7.x", /^6\.7\.\d+$/.test(String(window.__openplantbookVersion || "")),
+       "got: " + window.__openplantbookVersion);
+    ok("T02 Version-Marker injector 1.1.x", /^1\.1\.\d+$/.test(String((window.__openplantbookCareInjector || {}).version || "")),
+       "got: " + (window.__openplantbookCareInjector || {}).version);
+    ok("T03 injector refreshNow vorhanden", typeof (window.__openplantbookCareInjector || {}).refreshNow === "function");
+
+    const hass0 = mkHass({
+      "plant.geldbaum_mama": PLANT_GELDBAUM,
+      "openplantbook.crassula_ovata": SPECIES_CRASSULA,
+      "sensor.test": SENSOR_TEST,
+    });
+
+    /* ── T10: ⟳ IMMER sichtbar (Detail-HTML, ohne jede Übersetzung) ── */
+    const html1 = H.detailHtml(hass0, "crassula ovata", "de", {
+      translations: {}, onTranslate: function () {}, onCopy: function () {},
+    }, null);
+    const d10 = new DOMParser().parseFromString("<div>" + html1 + "</div>", "text/html").body.firstChild;
+    ok("T10a ⟳ ohne Vorbedingung gerendert", !!d10.querySelector(".opb-tr-force"));
+    ok("T10b ⟳ mit SVG-Pfeil (kein ⟳-Zeichen)", !!d10.querySelector(".opb-tr-force svg")
+       && d10.querySelector(".opb-tr-force").textContent.indexOf("⟳") < 0);
+
+    /* ── T11: ⟳ CSS = rechteckig (wie Pflanzenkarte), KEIN Kreis ── */
+    const css = (document.getElementById("opb-styles") || {}).textContent || "";
+    const forceRule = (css.match(/\.opb-tr-force\s*\{[^}]*\}/) || [""])[0];
+    ok("T11a ⟳-Regel ohne border-radius:50%", forceRule.indexOf("50%") < 0, forceRule.slice(0, 80));
+    ok("T11b ⟳-Regel mit 6px-Rahmen", /border-radius:\s*6px/.test(forceRule));
+    ok("T11c .opb-tr-ok CSS vorhanden", /\.opb-tr-ok\s*\{/.test(css));
+
+    /* ── T12: Cache-Badge ── */
+    const trMap = { watering: "W1", sunlight: "S1", soil: "Bo1", pruning: "P1", fertilization: "F1" };
+    const html2 = H.detailHtml(hass0, "crassula ovata", "de", {
+      translations: trMap, transFromCache: true,
+      onTranslate: function () {}, onCopy: function () {},
+    }, null);
+    ok("T12a Badge bei Cache-Herkunft", html2.indexOf("aus dem Cache (DE)") >= 0,
+       html2.match(/opb-tr-note[^>]*>[^<]*/g));
+    const html3 = H.detailHtml(hass0, "crassula ovata", "de", {
+      translations: trMap, transFromCache: false,
+      onTranslate: function () {}, onCopy: function () {},
+    }, null);
+    ok("T12b kein Badge bei frischem KI-Ergebnis", html3.indexOf("aus dem Cache") < 0);
+    const html3b = H.detailHtml(hass0, "crassula ovata", "de", {
+      translations: {}, onTranslate: function () {}, onCopy: function () {},
+    }, null);
+    ok("T12c Badge nur mit Übersetzung", html3b.indexOf("aus dem Cache") < 0);
+
+    /* ── T13: Inject-Knopf in Detail-HTML (wenn onInject gesetzt) ── */
+    const html4 = H.detailHtml(hass0, "crassula ovata", "de", {
+      translations: {}, onTranslate: function () {}, onCopy: function () {},
+      onInject: function () {},
+    }, null);
+    ok("T13a 🔌-Knopf bei onInject", html4.indexOf("opb-inject-btn") >= 0);
+    ok("T13b 🔌-Knopf ohne onInject nicht", html1.indexOf("opb-inject-btn") < 0);
+    const html5 = H.detailHtml(hass0, "crassula ovata", "de", {
+      translations: {}, onTranslate: null, onCopy: function () {}, onInject: function () {},
+      injecting: true,
+    }, null);
+    ok("T13c Inject-Busy-Text statt Knopf", html5.indexOf("Injecte") >= 0
+       && html5.indexOf("opb-inject-btn") < 0);
+
+    /* ── T14: Watchdog opbWithTimeout ── */
+    const okP = await H.withTimeout(Promise.resolve("x"), 500, "test");
+    ok("T14a resolve-Pfad durchgereicht", okP === "x");
+    let tErr = null;
+    try { await H.withTimeout(new Promise(function () {}), 60, "test"); }
+    catch (e) { tErr = e; }
+    ok("T14b Timeout rejectt mit code=timeout", !!tErr && tErr.code === "timeout",
+       tErr ? String(tErr.message) : "kein Fehler");
+
+    /* ── T15: Entitäts-Matching (opbInjectFindEntities) ── */
+    const ents = H.injectFindEntities(hass0, "crassula ovata");
+    ok("T15a findet nur plant.geldbaum_mama", ents.length === 1 && ents[0] === "plant.geldbaum_mama",
+       JSON.stringify(ents));
+    const hassHyphen = mkHass({
+      "plant.geldbaum_mama": Object.assign({}, PLANT_GELDBAUM, {
+        attributes: Object.assign({}, PLANT_GELDBAUM.attributes, { species_original: "crassula-ovata" }),
+      }),
+    });
+    ok("T15b Bindestrich-Normalisierung", H.injectFindEntities(hassHyphen, "crassula ovata").length === 1);
+    ok("T15c case-insensitiv", H.injectFindEntities(hass0, "CRASSULA OVATA").length === 1,
+       JSON.stringify(H.injectFindEntities(hass0, "CRASSULA OVATA")));
+    ok("T15d fremde Art → leer", H.injectFindEntities(hass0, "aloe vera").length === 0);
+
+    /* ── T16: Inject-Cache-Pfad (KEIN LLM-Call) ── */
+    resetCache();
+    localStorage.setItem("opb_wiki_lang", "de");
+    const cache = getCache();
+    cache.translations["crassula ovata|de"] = { ts: Date.now(), map: trMap };
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify(cache));
+    window.__llmCalls = [];
+    const resCache = await H.injectCare(hass0, "crassula ovata", "de", {});
+    ok("T16a src=cache", resCache.src === "cache");
+    ok("T16b Entität gefunden", resCache.entities.length === 1
+       && resCache.entities[0] === "plant.geldbaum_mama");
+    ok("T16c KEIN callWS", window.__llmCalls.length === 0);
+    ok("T16d map durchgereicht", resCache.map && resCache.map.watering === "W1");
+
+    /* ── T17: Inject-KI-Pfad (Cache leer → callWS → schreibt Cache) ── */
+    resetCache();
+    window.__llmCalls = [];
+    const resKi = await H.injectCare(hass0, "crassula ovata", "de", { agent: "" });
+    ok("T17a src=ki", resKi.src === "ki");
+    ok("T17b callWS gefeuert (Stufe 1)", window.__llmCalls.length >= 1);
+    const c17 = getCache();
+    const e17 = (c17.translations || {})["crassula ovata|de"];
+    ok("T17c in gemeinsamer Cache geschrieben (komplett)", !!e17 && !e17.partial
+       && e17.map.watering.indexOf("Trockenheitsverträglich") === 0
+       && ["watering", "sunlight", "soil", "pruning", "fertilization"]
+          .every((k) => typeof e17.map[k] === "string" && e17.map[k].trim()));
+    ok("T17d common_names übernommen", !!c17.names && !!c17.names["crassula ovata|de"]
+       && c17.names["crassula ovata|de"].names.length >= 1);
+    ok("T17e Entitäten gefunden", resKi.entities.length === 1);
+
+    /* ── T18: Inject-Partial-Pfad (nur fehlendes Feld nachfordern).
+       opbCompleteTranslation nutzt das ZEILEN-Format (Stufe 2) → eigener
+       callWS-Stub mit Zeilen-Antwort. ── */
+    resetCache();
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+      translations: {
+        "crassula ovata|de": {
+          ts: Date.now(),
+          map: { watering: "Bestehender Gieß-Text" },
+          partial: true, missing: ["sunlight", "soil", "pruning", "fertilization"],
+        },
+      },
+    }));
+    window.__llmCalls = [];
+    const hass18 = mkHass({
+      "plant.geldbaum_mama": PLANT_GELDBAUM,
+      "openplantbook.crassula_ovata": SPECIES_CRASSULA,
+      "sensor.test": SENSOR_TEST,
+    });
+    hass18.callWS = function (msg) {
+      window.__llmCalls.push(msg);
+      return Promise.resolve({
+        response: { speech: { plain: { speech:
+          "sunlight: Liebt Licht, verträgt Halbschatten.\n"
+          + "soil: Torf und Akadama im Mischverhältnis 3:1.\n"
+          + "pruning: Kranke Teile zeitnah entfernen.\n"
+          + "fertilization: Dünger wie angegeben verdünnen.\n"
+          + "common_names: Geldbaum, Glücksbaum" } } },
+      });
+    };
+    const resPart = await H.injectCare(hass18, "crassula ovata", "de", {});
+    ok("T18a src=cache+ki", resPart.src === "cache+ki", resPart.src);
+    const c18 = getCache();
+    const e18 = (c18.translations || {})["crassula ovata|de"];
+    ok("T18b vorhandener Wert bleibt", e18.map.watering === "Bestehender Gieß-Text");
+    ok("T18c fehlende Felder nachgefordert", !!e18.map.soil && !e18.partial);
+
+    /* ── T19: Feedback-Texte (i18n-Helfer) ── */
+    const fakeT = {
+      injectSavedNoEnt: "SPEICHER", 
+      injectDone: function (l, e, v) { return "DONE " + l + "|" + e + "|" + v; },
+      injectNoInjector: "NOINJ", injectFail: "FAIL", trTimeout: "TIMEOUT",
+    };
+    ok("T19a done-Text mit Entität", H.injectDoneText(fakeT, { lang: "de", src: "cache",
+       entities: ["plant.geldbaum_mama"] }) === "DONE DE|plant.geldbaum_mama|true");
+    ok("T19b done-Text ohne Entität", H.injectDoneText(fakeT, { lang: "de", src: "ki",
+       entities: [] }) === "SPEICHER");
+    ok("T19c fail-Texte gemappt", H.injectFailText(fakeT, { code: "no-injector" }) === "NOINJ"
+       && H.injectFailText(fakeT, { code: "timeout" }) === "TIMEOUT"
+       && H.injectFailText(fakeT, new Error("x")) === "FAIL");
+
+    /* ── T20: Ende-zu-Ende UI (Wiki-Karte, 🔌-Knopf, Cache-Pfad) ── */
+    resetCache();
+    localStorage.setItem("opb_wiki_lang", "de");
+    const trMap20 = { watering: "UI-GIEß-DE", sunlight: "UI-LICHT-DE", soil: "UI-ERDE-DE",
+      pruning: "UI-SCHNITT-DE", fertilization: "UI-DÜNGUNG-DE" };
+    const cache20 = getCache();
+    cache20.translations["crassula ovata|de"] = { ts: Date.now(), map: trMap20 };
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify(cache20));
+    const hassUI = mkHass({
+      "plant.geldbaum_mama": PLANT_GELDBAUM,
+      "openplantbook.crassula_ovata": SPECIES_CRASSULA,
+      "sensor.test": SENSOR_TEST,
+    });
+    const card = document.createElement("openplantbook-wiki-card");
+    card.setConfig({ type: "custom:openplantbook-wiki-card", language: "de" });
+    document.body.appendChild(card);
+    card.hass = hassUI;
+    await wait(60);
+    card._selected = "crassula ovata";
+    card._render();
+    await wait(60);
+    const det = card.shadowRoot.querySelector(".opb-detail");
+    ok("T20a Detailansicht gerendert", !!det && det.innerHTML.length > 100);
+    ok("T20b ⟳ sichtbar (ohne Vorbedingung)", !!det.querySelector(".opb-tr-force svg"));
+    ok("T20c 🔌-Knopf sichtbar (Injector geladen)", !!det.querySelector(".opb-inject-btn"));
+    ok("T20d Cache-Badge sichtbar", det.innerHTML.indexOf("aus dem Cache") >= 0);
+    window.__llmCalls = [];
+    const ijBtn = det.querySelector(".opb-inject-btn");
+    ijBtn.click();
+    await wait(150);
+    const okMsg = card.shadowRoot.querySelector(".opb-detail .opb-tr-ok");
+    ok("T20e Inject-Feedback ✓", !!okMsg && okMsg.textContent.indexOf("plant.geldbaum_mama") >= 0
+       && okMsg.textContent.indexOf("Cache") >= 0, okMsg ? okMsg.textContent : "kein Feedback");
+    ok("T20f KEIN LLM-Call (Cache-Pfad)", window.__llmCalls.length === 0);
+    const detAfter = card.shadowRoot.querySelector(".opb-detail");
+    const careTxt = detAfter.textContent;
+    ok("T20g übersetzte Care-Texte angezeigt", careTxt.indexOf("UI-ERDE-DE") >= 0
+       && careTxt.indexOf("UI-GIEß-DE") >= 0);
+    card.remove();
+
+    /* ── T21: Inject ohne Injector → sauberer Fehler ── */
+    resetCache();
+    const savedInj = window.__openplantbookCareInjector;
+    window.__openplantbookCareInjector = undefined;
+    let injErr = null;
+    try { await H.injectCare(hass0, "crassula ovata", "de", {}); }
+    catch (e) { injErr = e; }
+    ok("T21a wirft code=no-injector", !!injErr && injErr.code === "no-injector");
+    window.__openplantbookCareInjector = savedInj;
+  } catch (e) {
+    R.push({ name: "EXCEPTION", pass: false, info: (e && e.stack) || String(e) });
+  }
+  const passed = R.filter((r) => r.pass).length;
+  document.getElementById("results").textContent = passed + "/" + R.length + " Tests bestanden\n"
+    + R.map((r) => (r.pass ? "✓ " : "✗ ") + r.name + (r.info ? " — " + r.info : "")).join("\n");
+  window.__testResults = R;
+}
+</script>
+</body>
+</html>

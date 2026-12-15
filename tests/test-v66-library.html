@@ -102,7 +102,7 @@ async function runTests() {
   const H = window.__opbTestHooks || {};
   try {
     ok("T00 wiki-card geladen", loaded);
-    ok("T01 Version-Marker 6.6.x", /^6\.6\.\d+$/.test(String(window.__openplantbookVersion || "")),
+    ok("T01 Version-Marker 6.x", /^6\.\d+\.\d+$/.test(String(window.__openplantbookVersion || "")),
        "got: " + window.__openplantbookVersion);
     ok("T01b Test-Hooks (seed/sync/remove/upsert/exportLib)",
        ["seed", "sync", "remove", "upsert", "exportLib", "mergeImport", "cacheLoad"].every((k) => typeof H[k] === "function"));

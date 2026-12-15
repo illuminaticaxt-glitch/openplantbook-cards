@@ -1,6 +1,15 @@
 /* ═══════════════════════════════════════════════════════════════════════════
- * OpenPlantbook Care-Text-Injector – v1.0.0
+ * OpenPlantbook Care-Text-Injector – v1.1.0
  * ═══════════════════════════════════════════════════════════════════════════
+ * ── NEU in v1.1 ──────────────────────────────────────────────────────────
+ * • 🔌 INJECT-KNOPF DER WIKI-KARTE (ab v6.7): Die Wiki-Karte hat in
+ *   Detailansicht + Info-Fenster einen „🔌 Injecten“-Knopf. Er übersetzt
+ *   die Pflegehinweise der geöffneten Pflanze in die gewählte Sprache
+ *   (Cache zuerst, sonst KI), schreibt sie in den gemeinsamen Cache und
+ *   stößt diese Datei über das neue refreshNow() an – die Flower-Cards
+ *   zeigen die Übersetzung danach SOFORT (kein Warten auf den Poll).
+ * • refreshNow() ist Teil der öffentlichen API
+ *   (window.__openplantbookCareInjector.refreshNow()).
  * Übersetzt die Pflegehinweise (care_*-Attribute) von Pflanzen-Entitäten
  * IM BROWSER – damit Olen's Flower-Cards (flower-card, flower-care-card,
  * flower-care-agenda aus homeassistant-plant) die Pflegehinweise in der
@@ -91,7 +100,7 @@
 (function () {
   "use strict";
 
-  const OPB_INJECT_VERSION = "1.0.0";
+  const OPB_INJECT_VERSION = "1.1.0";
   const OPB_CACHE_KEY = "opb_wiki_cache_v2";        // GEMEINSAM mit der Wiki-Karte
   const OPB_LANG_KEY = "opb_wiki_lang";             // gemeinsame Laufzeit-Sprachwahl
   const OPB_COOLDOWN_KEY = "opb_inject_cooldown_v1"; // Injector-intern (KI-Fehler-Cooldown)
@@ -853,6 +862,15 @@
     setOptions: setOptions,
     uninstall: uninstall,
     stats: stats,
+    /* v1.1: Expliziter Refresh (Wiki-Karten-🔌-Knopf): Cache neu lesen,
+       Klon-Cache leeren, Karten anstoßen – wirkt sofort, ohne Poll. */
+    refreshNow: function () {
+      refreshFromStorage();
+      translationEpoch++;
+      cloneCache.clear();
+      nudge();
+      return stats();
+    },
     /* interne Bausteine – für Tests/Diagnose (stabil, aber ohne Garantie) */
     _test: {
       resolveLang: resolveLang,

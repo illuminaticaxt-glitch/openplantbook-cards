@@ -38,13 +38,29 @@ cache and optionally AI.
 - 🔎 **Local-first search**: the library is searched FIRST (case-insensitive
   substring over display name, common names, botanical name); local hits show
   up on top with a 🌱 badge, merged with API results without pid duplicates
+- 🔌 **Inject button (v6.7)** in detail view + info modal: translates the care
+  texts of the opened plant into the currently selected language (cache first,
+  else AI) and injects them into Olen's Flower Cards (`plant.*` entities with
+  `care_*` attributes) — with feedback naming the entities it hit
+  ("✓ DE · cache → plant.geldbaum_mama"). Visible automatically once the care
+  injector is loaded (`inject_button: true|false` overrides)
+- ⏱ **Translation watchdog (v6.7):** a hanging agent can no longer leave the
+  ⏳ state forever — after 120 s a visible timeout error appears and retrying
+  stays possible (⟳ is always there)
 - 🤖 **AI translation** of care texts + `common_names` (vernacular names) via
   your Home Assistant conversation agent (Ollama, OpenAI, etc. — anything that
   answers `conversation/process`):
   - two-stage tolerance for small models (strict JSON → line format fallback)
   - `/no_think` hard-wired in both prompts (no reasoning loops on Qwen3 & co.)
-  - translation caching per plant+language, ⟳ "translate again" force button
-    for corrupted cache entries
+  - translation caching per plant+language (ALL languages live side by side in
+    the cache), ⟳ "translate again" force button — **always visible** since
+    v6.7 (rectangular frame like the plant-card buttons, blue arrow SVG; it
+    used to appear only after a cache-origin translation, which felt like a
+    dead first click)
+  - **cache badge (v6.7):** a subtle "✓ from cache (DE)" note proves the shown
+    translation came from the cache — no LLM call was needed. Cached
+    translations apply instantly on open and on language switch (no button
+    press); ⟳ only forces a fresh AI translation when YOU want one
   - **partial-safe (v6.2):** if the model only returns common names (no care
     texts), the entry is marked `partial` and the care area shows "Translation
     incomplete (missing: …)" — the translate button (and ⟳) then request ONLY
@@ -160,6 +176,11 @@ fork of Olen's integration or card, no backend changes:
   the translation — which is exactly how Olen's Flower Card family reads it.
 - **Live language:** follows the wiki card's language choice (incl. runtime
   dropdown) without reload; `uninstall()` undoes everything.
+- **🔌 Explicit inject button (v1.1, with wiki card v6.7):** the wiki card's
+  detail view + modal get a "🔌 Inject" button — it translates the opened
+  plant's care texts (cache → AI), writes them to the shared cache and calls
+  the injector's new `refreshNow()`, so the Flower Cards update IMMEDIATELY
+  (no waiting for the 30 s poll). Language = the runtime dropdown choice.
 
 It activates automatically whenever a wiki card is on the same dashboard
 (opt-out: `inject_translations: false`) and can also run standalone without any
@@ -210,8 +231,9 @@ wiki card — see the configuration section below.
 
 ### Verify the loaded version
 Browser console: `window.__openplantbookVersion` must show the current version
-(e.g. `"6.3.0"`), and the console must print
-`OpenPlantbook-Wiki-Cards v6.3.0 geladen`.
+(e.g. `"6.7.0"`), and the console must print
+`OpenPlantbook-Wiki-Cards v6.7.0 geladen` (injector: `🌐 Care-Inject v1.1.0` in
+the console / `window.__openplantbookCareInjector.version`).
 
 ---
 
@@ -232,6 +254,7 @@ library_langs: [de, ru]
 agent: conversation.gemma3fix
 translate_auto: false
 inject_translations: true
+inject_button: auto
 show_copy_button: true
 ```
 
@@ -248,6 +271,7 @@ show_copy_button: true
 | `agent` | system assistant | MUST be a conversation agent entity (domain `conversation`, e.g. an "Ollama Conversation" entity — NOT an "AI Task" entity!). `conversation/process` accepts no plain LLM/AI-task entities |
 | `translate_auto` | `false` | Auto-translate care texts in detail/modal view when translatable |
 | `inject_translations` | `true` | 🆕 v6.4: Translate Olen's Flower Card care hints on the same dashboard (care text injector, opt-out). Uses the shared translation cache + optionally AI via `translate_auto` — details: header of `openplantbook-care-injector.js` and the section below |
+| `inject_button` | `auto` | 🆕 v6.7: the 🔌 button in detail view + modal (translate care texts of the opened plant and inject them into the Flower Cards). `auto`: shown whenever the care injector is loaded; `true`: always shown; `false`: hidden |
 | `show_copy_button` | `true` | Show the 📋 copy button in detail view/modal (copies one plaintext block; `execCommand` fallback for insecure contexts) |
 
 > **Removed in v6:** `initial_query` (prefilled start search). Existing cards
