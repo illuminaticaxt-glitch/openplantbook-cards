@@ -79,6 +79,18 @@ cache and optionally AI.
   filled from all `conversation.*` entities)
 - ⚡ **Caching** in browser localStorage (search results, translations, names)
   — saves API calls and LLM tokens
+- 💾 **Library export/import (v6.5)**: library + favorites + translations +
+  common names as one JSON file — export from one device/browser, import on
+  another (merge: the newer entry wins; renamed entries keep their display
+  name). localStorage is per device/origin; this bridges browser switches,
+  device changes and storage resets.
+- 🔄 **Refresh-all (v6.5)**: the library view reloads every entry on demand
+  (SVG ⟳ icons, `cache: false` — a real refetch, not the integration's 24-h
+  cache); each entry also has its own ⟳.
+- ⏳ **Rate-limit cooldown (v6.5)**: after an HTTP 429 ("throttled", the API
+  recovers after ~1 min) the card blocks API calls for 90 s and shows a
+  subtle blue hint instead of an error wave; the search retries automatically
+  when the cooldown expires.
 
 ### 2. `custom:openplantbook-plant-card` — Plant card
 - Image + title, click opens a modal with description and care tips
@@ -96,6 +108,13 @@ cache and optionally AI.
   one new API call (the integration caches 24 h) — mind the rate limit.
   Since v6.3 every roll uses a **valid 3-character alias** (letter + weighted
   continuation pair from GBIF genus data) — the API minimum is 3 characters.
+- 🎲 **Manual random button (v6.5):** a dice icon next to ⟳ triggers a fresh
+  roll on demand — in `fixed` mode the roll is temporary, so the next load
+  shows the configured species again (no state write).
+- 🔁 **Refresh that really refreshes (v6.5):** ⟳ now calls
+  `openplantbook.get` with `cache: false` (before it could only read the
+  integration's 24-h cache → it looked like a no-op), with a busy spinner
+  while loading; the retry button after an error forces a fresh load too.
 - 🩺 **Care hints on the card (v6.3, opt-in):** `show_care` renders the care
   texts right under the image — translated from cache when available for the
   current UI language, otherwise the original API data (hard fallback).
@@ -229,8 +248,8 @@ show_copy_button: true
 
 ```yaml
 type: custom:openplantbook-plant-card
-species: monstera deliciosa
-title: Meine Monstera
+species: diphylleia grayi
+title: Meine Diphylleia
 image_height: 160
 language: auto
 agent: conversation.gemma3fix
@@ -330,7 +349,7 @@ updates; cache key unchanged since v2 schema).
 | Translation fails | Check the agent: must be a `conversation.*` entity. The console logs the concrete failure cause (stage 1 JSON vs stage 2 line format) |
 | Care area says "Translation incomplete (missing: …)" | The model only delivered part of the fields. Click 🤖 Translate again: ONLY the missing fields are requested (existing ones are kept, no full re-translation). Old broken entries from ≤ v6.1 are recognized and repaired by the migration on load |
 | Search finds nothing | Verify the integration (entity `openplantbook.search_result` exists, integration configured) |
-| Card says "Could not load plant data" (v6.3 error + retry) | The species/pid is invalid — the API 404s and the integration returns `{}` without error. Use the pid EXACTLY as in the search results (e.g. `fuchsia triphylla`, not just `monstera`), then press ⟳/Retry. The 15 s watchdog turns a silent hang into this visible error |
+| Card says "Could not load plant data" (v6.3 error + retry) | The species/pid is invalid — the API 404s and the integration returns `{}` without error. Use the pid EXACTLY as in the search results (e.g. `diphylleia grayi`, not just the genus name `diphylleia`), then press ⟳/Retry. The 15 s watchdog turns a silent hang into this visible error |
 | Search hint "needs at least 3 characters" (v6.3) | The API rejects aliases shorter than 3 characters (HTTP 400). The card no longer sends them — local library results are shown instead |
 
 ---
@@ -338,15 +357,20 @@ updates; cache key unchanged since v2 schema).
 ## 🧪 Development & testing
 
 The card is dependency-free vanilla JS (custom elements, shadow DOM, no Lit,
-no build). The repo ships a standalone test harness:
+no build). The repo ships three test harnesses:
 
 ```
-tests/test-v6-standalone.html
+tests/test-v6-standalone.html   frozen v6.3.0 snapshot + full suite — 200/200 OK
+tests/test-care-injector.html   care-text injector — 32/32
+tests/test-v65-ui.html          v6.5 UI (icons, real refresh, random button,
+                                rate-limit cooldown, export/import) — 27/27
 ```
 
-Open it in any browser — it embeds the card code, stubs the Home Assistant
-API (`hass`, `callWS`, `callService`) and seeds the cache, then runs the full
-test suite into `<pre id="results">`. v6.3.0: **200/200 OK** — editor
+Open them in any browser (headless Edge with `--virtual-time-budget` works
+too) — they embed the card code (v6.5 harness loads the live
+`openplantbook-wiki-card.js`), stub the Home Assistant API (`hass`,
+`callWS`, `callService`) and seed the cache, then write the results into
+`<pre id="results">` (v6.5: `<div id="out">`). v6.3.0 suite: **200/200 OK** — editor
 round-trip, focus stability, display-name language switching, common-names
 search, force translation, cache clearing, `initial_query` removal, plus
 v6.2: copy block + `execCommand` fallback, letter-weighting function, index

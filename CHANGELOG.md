@@ -1,6 +1,62 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0 → v6.4.0
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0 → v6.4.0 → v6.5.0
+
+## ✨ v6.5.0 (Echter Refresh, 🎲 Zufalls-Knopf, Rate-Limit-Cooldown, Export/Import)
+
+### 🔁 Echter Refresh-Button (⟳)
+- Der ⟳-Knopf erzwingt jetzt `cache: false` beim `openplantbook.get` –
+  bisher las er nur den 24-h-Cache der Integration und wirkte wie ein
+  No-Op („Knopf tut nichts“, kein Fehler). Busy-Spinner (Icon rotiert)
+  während des Ladens; der Retry-Knopf im Fehlerzustand erzwingt ebenso
+  einen Neuladefetch.
+
+### 🎲 „Neue Zufallspflanze“-Knopf
+- Neuer Würfel-Button neben ⟳ in der Plant-Card: startet manuell einen
+  Roll (Suche → Auswahl → Laden). Im `fixed`-Modus bleibt der Wurf
+  temporär – der nächste Load zeigt wieder die konfigurierte Art
+  (kein State-Write).
+
+### ⏳ Rate-Limit-Cooldown
+- OpenPlantbook drosselt kurzfristig (HTTP 429 „throttled“, Recovery
+  ~1 min – live verifiziert 12/2026). Nach einem Rate-Fehler sperrt die
+  Karte API-Calls (Suche, Rolls, Refreshs) für 90 s und zeigt einen
+  dezenten blauen Hinweis statt einer Fehlerwelle; die Suche läuft nach
+  Ablauf automatisch erneut. Keine Endlos-Fehler mehr bei Call-Stürmen
+  (Tippen + Zufallsrolls + mehrere Geräte).
+
+### 🔵 Neues Icon-Design
+- ⟳-Unicode durch Inline-SVG ersetzt (`mdi:refresh`, Material Design
+  Icons, Apache 2.0 – dieselbe Ikonenfamilie wie HA), blau (#2196f3),
+  konsistente Proportionen; handgebaute Würfel-Fläche für den 🎲-Knopf.
+  Beide Buttons mit Hover-Rand in Blau, ⟳ spinnt während des Ladens.
+
+### 💾 Bibliotheks-Export/Import
+- Bibliothek + Favoriten + Übersetzungen + Volkssnamen als JSON-Datei
+  exportieren und auf anderen Geräten/Browsern importieren (Merge: neuerer
+  Eintrag gewinnt; umbenannte Einträge behalten ihren Anzeigamen).
+  localStorage ist pro Gerät/Origin – Export/Import überbrückt
+  Browserwechsel, Gerätewechsel und Storage-Resets. In der Bibliotheks-
+  Ansicht: Export-/Import-Knöpfe + „Alle aktualisieren“ (SVG-⟳, erzwingt
+  `cache: false`); jeder Eintrag hat ein eigenes ⟳.
+
+### 🌸 Beispiel-Pflanze: Monstera → Diphylleia grayi
+- Alle Beispiele (README, Code-Doku, Such-/Editor-Platzhalter, Test-
+  Fixtures) nutzen jetzt `diphylleia grayi` („Skelettenblume“) statt
+  `monstera deliciosa`. Hintergrund: Monstera hat sich als Beispiel
+  als untauglich erwiesen – der blinde pid `monstera` existiert nicht
+  (404 → die Integration crasht mit `KeyError`), und die Care-Texte von
+  `monstera deliciosa` enthalten Tippfehler („dead andyellowish leaves“).
+  `diphylleia grayi` ist komplett funktionsfähig (live verifiziert:
+  detail + care + image OK); der Gattungsname allein (`diphylleia`) → 404
+  wie erwartet, der volle pid funktioniert.
+
+### 🧪 Tests
+- Neuer UI-Harness `tests/test-v65-ui.html`: **27/27** (SVG-Icons, echtes
+  `cache:false`-Refresh, 🎲-Trigger, Rate-Limit-Cooldown, fixed-Modus-
+  temporärer Roll, Export-Payload, Import-Merge/Rename-Schutz/Invalid-File).
+- `tests/test-care-injector.html`: **32/32** · `tests/test-v6-standalone.html`
+  (eingefrorener v6.3.0-Snapshot): **200/200 OK** — alle grün.
 
 ## ✨ v6.4.0 (Care-Text-Injector für Olen's Flower-Cards)
 

@@ -25,6 +25,13 @@ Two Lovelace cards for the [OpenPlantbook](https://open.plantbook.io/) plant dat
    Runs automatically alongside the wiki card (opt-out:
    `inject_translations: false`) or standalone.
 
+**v6.5 highlights:** the ⟳ refresh now bypasses the integration's 24-h cache
+(`cache: false`, busy spinner — before it looked like a no-op), the plant card
+gets a 🎲 manual "random plant" button, API rate limits (HTTP 429) trigger a
+90-s cooldown with a subtle hint instead of an error wave, the library +
+favorites + translations can be exported/imported as JSON across devices,
+and the new blue SVG icons follow the HA Material Design Icons family.
+
 Requires the integration
 [Olen/home-assistant-openplantbook](https://github.com/Olen/home-assistant-openplantbook).
 

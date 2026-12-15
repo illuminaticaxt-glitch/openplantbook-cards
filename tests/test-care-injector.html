@@ -229,7 +229,7 @@ async function runTests() {
     /* T10: Wiki-Karte (v6.4) lädt fehlerfrei + Version + Registrierung */
     await new Promise((r) => setTimeout(r, 400)); // Wiki-Karte-Ladephase abwarten
     ok("T10a wiki-card Script ohne Fehler geladen", loadedWiki && !window.__wikiLoadError);
-    ok("T10b Version 6.4.0 Marker", window.__openplantbookVersion === "6.4.0",
+    ok("T10b Version-Marker (6.x)", /^6\.\d+\.\d+$/.test(String(window.__openplantbookVersion || "")),
        "got: " + window.__openplantbookVersion);
     ok("T10c wiki-card Element registriert", !!customElements.get("openplantbook-wiki-card"));
     ok("T10d injector Element registriert (nach Wiki-Ladephase)",

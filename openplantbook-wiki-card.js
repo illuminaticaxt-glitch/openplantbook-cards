@@ -12,6 +12,27 @@
  * Voraussetzung: Integration Olen/home-assistant-openplantbook
  * (Services openplantbook.search / openplantbook.get)
  *
+ * ── NEU in v6.5 ────────────────────────────────────────────────────────
+ * • ECHTES REFRESH + FEEDBACK: Der ⟳-Knopf (Plant-Card UND Bibliothek) erzwingt
+ *   jetzt `openplantbook.get(cache: false)` – bisher las er nur den 24-h-Cache
+ *   der Integration („Knopf tut nichts“, kein Fehler). Dazu Busy-Spinner und
+ *   Rate-Limit-Rückmeldung.
+ * • RATE-LIMIT-COOLDOWN: OpenPlantbook drosselt kurzfristig (429 „throttled“,
+ *   Recovery ~1 min – live getestet 12/2026). Nach einem Rate-Fehler sperrt die
+ *   Karte API-Calls für 90 s (Suche, Rolls, Refreshs) und zeigt einen dezenten
+ *   Hinweis; die Suche läuft nach Ablauf automatisch erneut. Keine Fehlerwelle
+ *   mehr bei Call-Stürmen (Tippen + Zufallsrolls + mehrere Geräte).
+ * • 🎲 „NEUE ZUFALLSPFLANZE“-KNOPF: manueller Roll-Trigger in der Plant-Card
+ *   (im fixed-Modus = temporärer Roll, der Config-State bleibt erhalten).
+ * • RELOAD-ICONS NEU: ⟳-Unicode durch Inline-SVG ersetzt (mdi:refresh,
+ *   Apache 2.0 – dieselbe Ikonenfamilie wie HA), blau, mit konsistenten
+ *   Proportionen; spinnt während des Ladens.
+ * • BIBLIOTHEK EXPORT/IMPORT: Bibliothek + Favoriten + Übersetzungen +
+ *   Volkssnamen als JSON-Datei exportieren und auf anderen Geräten/Browsern
+ *   importieren (Merge: neuerer Eintrag gewinnt; umbenannte Einträge behalten
+ *   ihren Namen). localStorage ist pro Gerät/Origin – Export/Import überbrückt
+ *   Browserwechsel, Gerätewechsel und Storage-Resets.
+ *
  * ── NEU in v6.4 ────────────────────────────────────────────────────────
  * • CARE-TEXT-INJECTOR FÜR OLEN'S FLOWER-CARDS (inject_translations,
  *   Opt-out): Die Wiki-Karte lädt openplantbook-care-injector.js (gleiches
@@ -48,7 +69,8 @@
  *     Knopf) statt Endlos-Zustand („Suche läuft…“/„wählt…“/„Lade Daten…“):
  *     callService wird abgefangen; zusätzlich Watchdog (15 s) für den Fall,
  *     dass die Integration bei ungültigem pid {} zurückgibt (404 → kein
- *     Fehler, aber auch keine Entität – z. B. „monstera“ allein).
+ *     Fehler, aber auch keine Entität – z. B. nur der Gattungsname („diphylleia“,
+ *     ohne Artnamen → 404).
  * • ÜBERSETZEN-BUTTONS (Design/Logik/Position UNANGETASTET, nur Bugfixes):
  *   – busy-Flag (_trBusy / opbModal.translating) wird IMMER zurückgesetzt
  *     (try/finally) – kein „Haken“ mehr nach Fehler/Abort; Re-Klick nach
@@ -357,8 +379,8 @@
  *
  * ── Konfiguration plant-card (statische Pflanzkarte) ───────────────────
  *   type: custom:openplantbook-plant-card
- *   species: monstera deliciosa          (PFICHT: pid exakt wie in den Suche-Ergebnissen)
- *   title: Meine Monstera                (optional; wird als editierbarer
+ *   species: diphylleia grayi            (PFICHT: pid exakt wie in den Suche-Ergebnissen)
+ *   title: Meine Diphylleia              (optional; wird als editierbarer
  *                                        Anzeigename-Default der Bibliothek übernommen)
  *   image_height: 160                    (optional, px)
  *   language: auto                       (optional, s. o.)
@@ -391,8 +413,8 @@
  *
  *   # Pflanzenkarte (species = PFLICHT, exakt wie in den Suche-Ergebnissen)
  *   type: custom:openplantbook-plant-card
- *   species: monstera deliciosa
- *   title: Meine Monstera                # wird als Anzeigename-Default übernommen
+ *   species: diphylleia grayi
+ *   title: Meine Diphylleia              # wird als Anzeigename-Default übernommen
  *                                        # (im Random-Modus NICHT – der Titel
  *                                        # gehört dann nicht zur gerollten Pflanze)
  *   image_height: 160
@@ -442,7 +464,7 @@
  * Übersetzungen werden erkannt und mit partial/missing markiert (s. o.).
  */
 
-const OPB_VERSION = "6.4.0"; // Diagnose-Marker (window.__openplantbookVersion)
+const OPB_VERSION = "6.5.0"; // Diagnose-Marker (window.__openplantbookVersion)
 const OPB_DOMAIN = "openplantbook";
 const OPB_SEARCH = "openplantbook.search_result";
 const OPB_CACHE_KEY = "opb_wiki_cache_v2";
@@ -451,6 +473,43 @@ const OPB_LANGS = ["auto", "ru", "de", "zh", "en", "fr", "es", "pt"];
 const OPB_HISTORY_LIMIT = 200;                  // visuelle Obergrenze bei history_max 0/-1
 const OPB_ALIAS_MIN_LEN = 3;                    // v6.3: API lehnt Aliasse < 3 Zeichen mit 400 ab
 const OPB_FETCH_TIMEOUT_MS = 15000;             // v6.3: Watchdog für ausbleibende Plant-Entität
+
+/* v6.5: RATE-LIMIT-COOLDOWN – OpenPlantbook drosselt kurzfristig (HTTP 429,
+   Body „throttled“, Retry-After ~1 min; live verifiziert 12/2026: nach ~60 s
+   wieder nutzbar). Ein Call-Sturm (Such-Debounce beim Tippen + Zufallsrolls
+   + mehrere Geräte) sättigt den Throttle → Fehlerwelle. Der Guard sperrt
+   nach einem Rate-Fehler alle API-Calls für die Cooldown-Dauer; die Suche
+   stößt nach Ablauf automatisch erneut an. */
+const OPB_RL_COOLDOWN_MS = 90000;
+let opbRLUntil = 0;
+function opbRLActive() { return Date.now() < opbRLUntil; }
+function opbRLIsRateErr(err) {
+  const m = String((err && (err.message !== undefined ? err.message : err)) || err || "").toLowerCase();
+  return m.indexOf("rate limit") >= 0 || m.indexOf("429") >= 0
+    || m.indexOf("throttl") >= 0 || m.indexOf("too many") >= 0;
+}
+/* Registriert einen Fehler: war es ein Rate-Limit → Cooldown scharf. */
+function opbRLError(err) {
+  if (!opbRLIsRateErr(err)) return false;
+  opbRLUntil = Date.now() + OPB_RL_COOLDOWN_MS;
+  return true;
+}
+
+/* v6.5: Icons als Inline-SVG (Material Design Icons, Apache 2.0 – die HA
+   nutzt dieselbe Ikonenfamilie): mdi:refresh (Reload-Kreis) und eine
+   handgebaute Würfel-Fläche (mdi:dice-d6-Nachbau) für den Zufalls-Button.
+   Blau = #2196f3 (Material Blue, auch im Dark-Theme gut lesbar). */
+const OPB_BLUE = "#2196f3";
+const OPB_SVG_REFRESH = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+  + '<path fill="' + OPB_BLUE + '" d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8'
+  + 's3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6'
+  + 's2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>';
+const OPB_SVG_DICE = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+  + '<rect x="3.5" y="3.5" width="17" height="17" rx="3.5" fill="none" stroke="' + OPB_BLUE + '" stroke-width="2"/>'
+  + '<circle cx="8" cy="8" r="1.7" fill="' + OPB_BLUE + '"/><circle cx="16" cy="8" r="1.7" fill="' + OPB_BLUE + '"/>'
+  + '<circle cx="8" cy="12" r="1.7" fill="' + OPB_BLUE + '"/><circle cx="16" cy="12" r="1.7" fill="' + OPB_BLUE + '"/>'
+  + '<circle cx="8" cy="16" r="1.7" fill="' + OPB_BLUE + '"/><circle cx="16" cy="16" r="1.7" fill="' + OPB_BLUE + '"/>'
+  + '</svg>';
 
 // Nur diese Freitext-Felder werden übersetzt (Pflegehinweise).
 // Weitere Care-Felder hier ergänzen, wenn die Integration welche liefert.
@@ -602,7 +661,7 @@ function opbSearchHash(sr) {
 /* ═══════════════════ I18N (Karten-Oberfläche) ═══════════════════ */
 const OPB_I18N = {
   de: {
-    placeholder: "Pflanze suchen… (z. B. Monstera)",
+    placeholder: "Pflanze suchen… (z. B. Diphylleia)",
     searching: "Suche läuft…",
     found: (n) => n > 0 ? n + " Pflanze" + (n === 1 ? "" : "n") + " gefunden" : "Keine Pflanzen gefunden",
     none: "Keine Pflanzen gefunden",
@@ -644,7 +703,7 @@ const OPB_I18N = {
     renameHint: "Klick auf den Namen zum Umbenennen (Enter = speichern, Esc = verwerfen)",
     update: "Aktualisieren",
     updated: "Aktualisiert",
-    updateAll: "⟳ Alle aktualisieren",
+    updateAll: "Alle aktualisieren",
     staleBadge: "veraltet",
     sure: "Sicher?",
     localBadge: "🌱 aus deiner Bibliothek",
@@ -663,6 +722,12 @@ const OPB_I18N = {
     langPriority: "Priorität: Dropdown-Wahl > language (Config/YAML) > Auto = Systemsprache (Browser/OS → HA-Oberfläche → en)",
     picking: "🎲 Zufallspflanze wird gewählt…",
     plantRefresh: "Pflanzendaten aktualisieren",
+    rateLimited: "⏳ API-Pause (Rate-Limit) – automatischer neuer Versuch in Kürze…",
+    randomPlant: "Neue Zufallspflanze würfeln",
+    exportLib: "Export",
+    importLib: "Import",
+    importDone: (n) => "✓ " + n + " Einträge importiert",
+    importFail: "⚠ Import fehlgeschlagen – keine gültige Export-Datei",
     optimal: "Optimale Bedingungen",
     fetched: "abgerufen",
     langWord: "Sprache",
@@ -720,7 +785,7 @@ const OPB_I18N = {
     renameHint: "Нажмите на название, чтобы переименовать (Enter = сохранить, Esc = отмена)",
     update: "Обновить",
     updated: "Обновлено",
-    updateAll: "⟳ Обновить все",
+    updateAll: "Обновить все",
     staleBadge: "устарело",
     sure: "Точно?",
     localBadge: "🌱 из вашей библиотеки",
@@ -739,6 +804,12 @@ const OPB_I18N = {
     langPriority: "Приоритет: выбор в меню > language (конфиг/YAML) > Auto = язык системы (браузер/ОС → интерфейс HA → en)",
     picking: "🎲 Выбираем случайное растение…",
     plantRefresh: "Обновить данные растения",
+    rateLimited: "⏳ Пауза API (лимит запросов) – автоматический повтор скоро…",
+    randomPlant: "Выбрать новое случайное растение",
+    exportLib: "Экспорт",
+    importLib: "Импорт",
+    importDone: (n) => "✓ Импортировано записей: " + n,
+    importFail: "⚠ Импорт не удался – неверный файл",
     optimal: "Оптимальные условия",
     fetched: "загружено",
     langWord: "Язык",
@@ -796,7 +867,7 @@ const OPB_I18N = {
     renameHint: "点击名称可重命名（Enter = 保存，Esc = 取消）",
     update: "更新",
     updated: "已更新",
-    updateAll: "⟳ 全部更新",
+    updateAll: "全部更新",
     staleBadge: "已过时",
     sure: "确定？",
     localBadge: "🌱 来自你的图书馆",
@@ -815,6 +886,12 @@ const OPB_I18N = {
     langPriority: "优先级：下拉菜单选择 > language（配置/YAML）> Auto = 系统语言（浏览器/操作系统 → HA 界面 → en）",
     picking: "🎲 正在选择随机植物…",
     plantRefresh: "刷新植物数据",
+    rateLimited: "⏳ API 暂停（请求频率限制）——稍后自动重试…",
+    randomPlant: "随机抽取新植物",
+    exportLib: "导出",
+    importLib: "导入",
+    importDone: (n) => "✓ 已导入 " + n + " 条记录",
+    importFail: "⚠ 导入失败——文件无效",
     optimal: "最佳条件",
     fetched: "获取于",
     langWord: "语言",
@@ -830,7 +907,7 @@ const OPB_I18N = {
     rollFail: "无法加载随机植物",
   },
   en: {
-    placeholder: "Search plant… (e.g. Monstera)",
+    placeholder: "Search plant… (e.g. Diphylleia)",
     searching: "Searching…",
     found: (n) => n > 0 ? n + " plant" + (n === 1 ? "" : "s") + " found" : "No plants found",
     none: "No plants found",
@@ -872,7 +949,7 @@ const OPB_I18N = {
     renameHint: "Click the name to rename (Enter = save, Esc = discard)",
     update: "Update",
     updated: "Updated",
-    updateAll: "⟳ Update all",
+    updateAll: "Update all",
     staleBadge: "outdated",
     sure: "Sure?",
     localBadge: "🌱 from your library",
@@ -891,6 +968,12 @@ const OPB_I18N = {
     langPriority: "Priority: dropdown choice > language (config/YAML) > Auto = system language (browser/OS → HA UI → en)",
     picking: "🎲 Picking a random plant…",
     plantRefresh: "Refresh plant data",
+    rateLimited: "⏳ API pause (rate limit) – automatic retry shortly…",
+    randomPlant: "Roll a new random plant",
+    exportLib: "Export",
+    importLib: "Import",
+    importDone: (n) => "✓ Imported " + n + " entries",
+    importFail: "⚠ Import failed – not a valid export file",
     optimal: "Optimal conditions",
     fetched: "fetched",
     langWord: "Language",
@@ -906,7 +989,7 @@ const OPB_I18N = {
     rollFail: "Could not load the random plant",
   },
   fr: {
-    placeholder: "Rechercher une plante… (ex. Monstera)",
+    placeholder: "Rechercher une plante… (ex. Diphylleia)",
     searching: "Recherche en cours…",
     found: (n) => n > 0 ? n + " plante" + (n === 1 ? "" : "s") + " trouvée" + (n === 1 ? "" : "s") : "Aucune plante trouvée",
     none: "Aucune plante trouvée",
@@ -949,7 +1032,7 @@ const OPB_I18N = {
     renameHint: "Cliquez sur le nom pour renommer (Entrée = enregistrer, Échap = annuler)",
     update: "Mettre à jour",
     updated: "Mis à jour",
-    updateAll: "⟳ Tout mettre à jour",
+    updateAll: "Tout mettre à jour",
     staleBadge: "périmé",
     sure: "Sûr ?",
     localBadge: "🌱 de votre bibliothèque",
@@ -968,6 +1051,12 @@ const OPB_I18N = {
     langPriority: "Priorité : choix du menu > language (config/YAML) > Auto = langue du système (navigateur/OS → interface HA → en)",
     picking: "🎲 Choix d'une plante au hasard…",
     plantRefresh: "Actualiser les données de la plante",
+    rateLimited: "⏳ Pause API (limite de débit) – nouvel essai automatique dans un instant…",
+    randomPlant: "Tirer une nouvelle plante au hasard",
+    exportLib: "Export",
+    importLib: "Import",
+    importDone: (n) => "✓ " + n + " entrées importées",
+    importFail: "⚠ Échec de l'import – fichier non valide",
     optimal: "Conditions optimales",
     fetched: "récupéré",
     langWord: "Langue",
@@ -983,7 +1072,7 @@ const OPB_I18N = {
     rollFail: "Impossible de charger la plante aléatoire",
   },
   es: {
-    placeholder: "Buscar planta… (p. ej. Monstera)",
+    placeholder: "Buscar planta… (p. ej. Diphylleia)",
     searching: "Buscando…",
     found: (n) => n > 0 ? n + " planta" + (n === 1 ? "" : "s") + " encontrada" + (n === 1 ? "" : "s") : "No se encontraron plantas",
     none: "No se encontraron plantas",
@@ -1025,7 +1114,7 @@ const OPB_I18N = {
     renameHint: "Haz clic en el nombre para renombrar (Enter = guardar, Esc = descartar)",
     update: "Actualizar",
     updated: "Actualizado",
-    updateAll: "⟳ Actualizar todo",
+    updateAll: "Actualizar todo",
     staleBadge: "desactualizado",
     sure: "¿Seguro?",
     localBadge: "🌱 de tu biblioteca",
@@ -1044,6 +1133,12 @@ const OPB_I18N = {
     langPriority: "Prioridad: elección del menú > language (config/YAML) > Auto = idioma del sistema (navegador/SO → interfaz HA → en)",
     picking: "🎲 Eligiendo una planta al azar…",
     plantRefresh: "Actualizar datos de la planta",
+    rateLimited: "⏳ Pausa de la API (límite de solicitudes) – nuevo intento automático en breve…",
+    randomPlant: "Sortear una nueva planta al azar",
+    exportLib: "Exportar",
+    importLib: "Importar",
+    importDone: (n) => "✓ " + n + " entradas importadas",
+    importFail: "⚠ Error al importar – archivo no válido",
     optimal: "Condiciones óptimas",
     fetched: "obtenido",
     langWord: "Idioma",
@@ -1059,7 +1154,7 @@ const OPB_I18N = {
     rollFail: "No se pudo cargar la planta aleatoria",
   },
   pt: {
-    placeholder: "Pesquisar planta… (ex.: Monstera)",
+    placeholder: "Pesquisar planta… (ex.: Diphylleia)",
     searching: "Pesquisando…",
     found: (n) => n > 0 ? n + " planta" + (n === 1 ? "" : "s") + " encontrada" + (n === 1 ? "" : "s") : "Nenhuma planta encontrada",
     none: "Nenhuma planta encontrada",
@@ -1101,7 +1196,7 @@ const OPB_I18N = {
     renameHint: "Clique no nome para renomear (Enter = salvar, Esc = descartar)",
     update: "Atualizar",
     updated: "Atualizado",
-    updateAll: "⟳ Atualizar tudo",
+    updateAll: "Atualizar tudo",
     staleBadge: "desatualizado",
     sure: "Tem certeza?",
     localBadge: "🌱 da sua biblioteca",
@@ -1120,6 +1215,12 @@ const OPB_I18N = {
     langPriority: "Prioridade: escolha no menu > language (config/YAML) > Auto = idioma do sistema (navegador/SO → interface HA → en)",
     picking: "🎲 Escolhendo uma planta aleatória…",
     plantRefresh: "Atualizar dados da planta",
+    rateLimited: "⏳ Pausa da API (limite de solicitações) – nova tentativa automática em breve…",
+    randomPlant: "Sortear uma nova planta aleatória",
+    exportLib: "Exportar",
+    importLib: "Importar",
+    importDone: (n) => "✓ " + n + " entradas importadas",
+    importFail: "⚠ Falha ao importar – arquivo inválido",
     optimal: "Condições ideais",
     fetched: "obtido",
     langWord: "Idioma",
@@ -1567,13 +1668,132 @@ function opbLibraryRemove(pid) {
   opbCacheSave(cache);
 }
 
+/* ═══ v6.5: Bibliotheks-Export/Import (geräteübergreifende DatenÜbernahme) ═══
+ * Bibliothek/Favoriten/Übersetzungen/Volkssnamen liegen im Browser-localStorage
+ * – pro Origin UND Gerät. Export lädt sie als JSON-Datei herunter, Import
+ * führt eine Datei wieder zusammen. Merge-Regeln: neuerer Eintrag (ts) gewinnt;
+ * umbenannte Bibliothekseinträge behalten ihren Anzeigename (Nutzer-Namensgebung
+ * ist heilig); Favoriten = Vereinigung (bestehender gewinnt). Verlauf und
+ * Such-Cache sind Gerätelokal und werden NICHT exportiert. */
+function opbExportLibrary(hass, card) {
+  const cache = opbCacheLoad();
+  const payload = {
+    kind: "openplantbook-cards-export",
+    version: OPB_VERSION,
+    ts: Date.now(),
+    library: cache.library || {},
+    favorites: cache.favorites || {},
+    translations: cache.translations || {},
+    names: cache.names || {},
+  };
+  try {
+    const blob = new Blob([JSON.stringify(payload, null, 1)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "openplantbook-bibliothek-" + new Date().toISOString().slice(0, 10) + ".json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  } catch (e) {
+    console.warn("[openplantbook] Export fehlgeschlagen:", e);
+  }
+}
+
+function opbPickImportFile(card) {
+  try {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.onchange = () => {
+      const f = input.files && input.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const hass = card._hass || {};
+        const t = card._hass
+          ? opbGetT(card._hass, opbEffectiveLang(card._config)) : null;
+        let msg;
+        try {
+          const n = opbMergeImport(JSON.parse(String(reader.result)));
+          msg = t ? t.importDone(n) : ("✓ " + n);
+        } catch (e) {
+          console.warn("[openplantbook] Import fehlgeschlagen:", e);
+          msg = t ? t.importFail : "⚠ Import fehlgeschlagen";
+        }
+        card._libStatus = msg;
+        card._render();
+        setTimeout(() => { card._libStatus = null; card._render(); }, 5000);
+      };
+      reader.readAsText(f);
+    };
+    input.click();
+  } catch (e) {
+    console.warn("[openplantbook] Import-Dialog fehlgeschlagen:", e);
+  }
+}
+
+function opbMergeImport(payload) {
+  if (!payload || typeof payload !== "object"
+      || payload.kind !== "openplantbook-cards-export") {
+    throw new Error("Keine OpenPlantbook-Export-Datei");
+  }
+  const cache = opbCacheLoad();
+  let merged = 0;
+  // Bibliothek: neuerer ts gewinnt; umbenannten Anzeigename behalten
+  const lib = (cache.library && typeof cache.library === "object")
+    ? cache.library : (cache.library = {});
+  Object.keys(payload.library || {}).forEach((pid) => {
+    const inc = payload.library[pid];
+    if (!inc || typeof inc !== "object") return;
+    const cur = lib[pid];
+    if (!cur || typeof cur !== "object") { lib[pid] = inc; merged++; return; }
+    if ((inc.ts || 0) > (cur.ts || 0)) {
+      const keepDisplay = (cur.renamed === true && inc.renamed !== true)
+        ? cur.display : undefined;
+      lib[pid] = Object.assign({}, cur, inc);
+      if (keepDisplay !== undefined) lib[pid].display = keepDisplay;
+      merged++;
+    }
+  });
+  // Favoriten: Vereinigung (bestehender Eintrag gewinnt)
+  const favs = (cache.favorites && typeof cache.favorites === "object")
+    ? cache.favorites : (cache.favorites = {});
+  Object.keys(payload.favorites || {}).forEach((pid) => {
+    if (!favs[pid] && payload.favorites[pid]) { favs[pid] = payload.favorites[pid]; merged++; }
+  });
+  // Übersetzungen + Volkssnamen: pro Key neuerer ts gewinnt
+  ["translations", "names"].forEach((sec) => {
+    const inc = payload[sec];
+    if (!inc || typeof inc !== "object") return;
+    const cur = (cache[sec] && typeof cache[sec] === "object")
+      ? cache[sec] : (cache[sec] = {});
+    Object.keys(inc).forEach((k) => {
+      const e = inc[k];
+      if (!e || typeof e !== "object") return;
+      if (!cur[k] || (e.ts || 0) > (cur[k].ts || 0)) { cur[k] = e; merged++; }
+    });
+  });
+  opbCacheSave(cache);
+  return merged;
+}
+
 /* ⟳ Aktualisieren (pro Eintrag oder global): openplantbook.get triggern;
    der Snapshot wird aktualisiert, sobald die Entität zurückkommt (Sync
-   beim nächsten hass-Setzt). */
-function opbLibraryRefresh(hass, pids) {
+   beim nächsten hass-Setzt). v6.5: force=true umgeht den 24-h-Cache der
+   Integration (manueller Refresh soll TRUE nachladen – bisher las er nur
+   Cache und tat scheinbar nichts); RL-Cooldown überspringt den Call. */
+function opbLibraryRefresh(hass, pids, force) {
+  if (opbRLActive()) {
+    console.info("[openplantbook] Refresh übersprungen – Rate-Limit-Cooldown aktiv");
+    return;
+  }
   (pids || []).forEach((pid) => {
     if (!pid) return;
-    hass.callService(OPB_DOMAIN, "get", { species: pid, include: "care" });
+    const payload = { species: pid, include: "care" };
+    if (force) payload.cache = false;
+    hass.callService(OPB_DOMAIN, "get", payload);
   });
 }
 
@@ -1839,7 +2059,7 @@ async function opbTranslateCare(hass, pid, lang, opts) {
     if (typeof parsed[k] === "string" && parsed[k].trim()) map[k] = parsed[k];
   });
   // common_names-Robustheit (v5.2): Modelle liefern oft einen String statt
-  // eines Arrays ("Monstera, Kräuterhaus") oder ein Objekt {names:[…]}
+  // eines Arrays ("Diphylleia, Skelettenblume") oder ein Objekt {names:[…]}
   let namesRaw = parsed.common_names;
   if (typeof namesRaw === "string") namesRaw = namesRaw.split(",");
   else if (namesRaw && !Array.isArray(namesRaw) && typeof namesRaw === "object") {
@@ -2581,6 +2801,9 @@ class OpenPlantbookWikiCard extends HTMLElement {
     this._cacheClearTimer = null;
     this._langOptsSig = null;    // v6.2: Dropdown-Optionen nur bei echter Änderung neu bauen
     this._searchErr = null;   // v6.3: Fehler der letzten Suche (sichtbar + Retry)
+    this._rlMsg = false;      // v6.5: Rate-Limit-Hinweis aktiv (dezent, blau)
+    this._rlTimer = null;     // v6.5: Auto-Retry nach Cooldown-Ablauf
+    this._libStatus = null;   // v6.5: Kurz-Meldung nach Bibliotheks-Import
     this._shortQuery = false; // v6.3: Query < OPB_ALIAS_MIN_LEN → kein API-Call
   }
 
@@ -2698,7 +2921,11 @@ class OpenPlantbookWikiCard extends HTMLElement {
           display: flex; align-items: center; justify-content: space-between; gap: 8px; }
         .opb-refresh { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
           background: transparent; color: inherit; font-size: .9em; padding: 2px 8px;
-          cursor: pointer; white-space: nowrap; }
+          cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center;
+          gap: 4px; }
+        .opb-refresh svg { display: block; flex: none; }
+        /* v6.5: Rate-Limit-Hinweis – dezent blau (kein Fehler-Orange) */
+        .opb-rl-hint { color: #2196f3; font-size: .9em; }
         .opb-refresh:hover { border-color: var(--primary-color, #03a9f4); }
         .opb-item { padding: 8px 10px; border-radius: 8px; cursor: pointer;
           border-bottom: 1px solid rgba(128,128,128,.2);
@@ -2744,8 +2971,18 @@ class OpenPlantbookWikiCard extends HTMLElement {
         .opb-lib-actions { display: flex; align-items: center; gap: 2px; flex: none; }
         .opb-lib-up, .opb-lib-del { border: none; background: transparent;
           cursor: pointer; font-size: .95em; padding: 2px 4px; color: inherit;
-          opacity: .8; line-height: 1; }
+          opacity: .8; line-height: 1; display: inline-flex; align-items: center; }
         .opb-lib-up:hover, .opb-lib-del:hover { opacity: 1; }
+        .opb-lib-up svg { display: block; }
+        .opb-lib-refresh-all { display: inline-flex; align-items: center; gap: 4px; }
+        .opb-lib-refresh-all svg { display: block; flex: none; }
+        /* v6.5: Export/Import-Knöpfe + Import-Statusmeldung */
+        .opb-lib-head-actions { display: inline-flex; gap: 4px; }
+        .opb-lib-export, .opb-lib-import { border: 1px solid rgba(128,128,128,.4);
+          border-radius: 6px; background: transparent; color: inherit; font-size: .85em;
+          padding: 2px 7px; cursor: pointer; white-space: nowrap; opacity: .85; }
+        .opb-lib-export:hover, .opb-lib-import:hover { opacity: 1; border-color: #2196f3; }
+        .opb-lib-status { color: #2196f3; font-size: .85em; padding: 2px 10px; }
       </style>
       <div class="card">
         <div class="opb-head">
@@ -2848,6 +3085,8 @@ class OpenPlantbookWikiCard extends HTMLElement {
     this._cached = null;
     this._cachedKey = null;
     this._searchErr = null; // v6.3: alter Fehler stirbt mit neuer Eingabe
+    this._rlMsg = false; // v6.5: Rate-Limit-Hinweis stirbt mit neuer Eingabe
+    if (this._rlTimer) { clearTimeout(this._rlTimer); this._rlTimer = null; }
     clearTimeout(this._timer);
     if (!this._query.trim()) {
       this._searching = false;
@@ -2890,6 +3129,16 @@ class OpenPlantbookWikiCard extends HTMLElement {
       return;
     }
     this._shortQuery = false;
+    // v6.5: Rate-Limit-Cooldown aktiv → KEIN API-Call (würde nur 429 liefern).
+    // Dezenten Hinweis zeigen + nach Ablauf automatisch erneut suchen.
+    if (opbRLActive()) {
+      this._searching = false;
+      this._rlMsg = true;
+      this._rlRetry();
+      this._render();
+      return;
+    }
+    this._rlMsg = false;
     // 2) Suche über die Integration (Antwort kommt als Sensor-State zurück)
     const sr = this._hass.states[OPB_SEARCH];
     this._pendingHash = opbSearchHash(sr);
@@ -2906,7 +3155,12 @@ class OpenPlantbookWikiCard extends HTMLElement {
     } catch (e) {
       console.warn("[openplantbook] Suche konnte nicht gestartet werden:", e);
       self._searching = false;
-      self._searchErr = (e && e.message) || String(e);
+      if (opbRLError(e)) { // v6.5: Rate-Limit → Cooldown scharf + Auto-Retry
+        self._rlMsg = true;
+        self._rlRetry();
+      } else {
+        self._searchErr = (e && e.message) || String(e);
+      }
       self._render();
       return;
     }
@@ -2916,10 +3170,28 @@ class OpenPlantbookWikiCard extends HTMLElement {
           (err && (err.message || err)) || err);
         if (self._cachedKey !== key) return; // bereits ein neuerer Suchlauf aktiv
         self._searching = false;
-        self._searchErr = (err && err.message) || String(err);
+        if (opbRLError(err)) { // v6.5: Rate-Limit → Cooldown scharf + Auto-Retry
+          self._rlMsg = true;
+          self._rlRetry();
+        } else {
+          self._searchErr = (err && err.message) || String(err);
+        }
         self._render();
       });
     }
+  }
+
+  /* v6.5: Suche automatisch wiederholen, sobald der Rate-Limit-Cooldown abgelaufen
+     ist (dezent: kein orange-farbener Fehler-Block, sondern blauer Hinweis +
+     timergestützter Retry). */
+  _rlRetry() {
+    if (this._rlTimer) clearTimeout(this._rlTimer);
+    const wait = Math.max(1000, opbRLUntil - Date.now() + 500);
+    this._rlTimer = setTimeout(() => {
+      this._rlTimer = null;
+      if (opbRLActive()) { this._rlRetry(); return; }
+      this._doSearch(this._query);
+    }, wait);
   }
 
   _collectResults(sr) {
@@ -3122,8 +3394,15 @@ class OpenPlantbookWikiCard extends HTMLElement {
     const pids = Object.keys(lib);
     let html = '<div class="opb-history-head"><span>🌱 ' + opbEsc(t.library)
       + (pids.length ? " (" + pids.length + ")" : "") + "</span>"
-      + (pids.length ? '<button class="opb-lib-refresh-all">' + opbEsc(t.updateAll) + "</button>" : "")
+      + '<span class="opb-lib-head-actions">'
+      + '<button class="opb-lib-export" title="' + opbEsc(t.exportLib) + '">⬇ ' + opbEsc(t.exportLib) + "</button>"
+      + '<button class="opb-lib-import" title="' + opbEsc(t.importLib) + '">⬆ ' + opbEsc(t.importLib) + "</button>"
+      + "</span>"
+      + (pids.length ? '<button class="opb-lib-refresh-all">' + OPB_SVG_REFRESH + "<span>" + opbEsc(t.updateAll) + "</span></button>" : "")
       + "</div>";
+    if (this._libStatus) {
+      html += '<div class="opb-lib-status">' + opbEsc(this._libStatus) + "</div>";
+    }
     if (!pids.length) {
       return html + '<div class="opb-loading">' + opbEsc(t.libraryEmpty) + "</div>";
     }
@@ -3152,7 +3431,7 @@ class OpenPlantbookWikiCard extends HTMLElement {
         + (e.partial ? '<span class="opb-badge">' + opbEsc(t.partialNote) + "</span>" : "")
         + "</div></div>"
         + '<span class="opb-lib-actions">'
-        + '<button class="opb-lib-up" title="' + opbEsc(t.update) + '">⟳</button>'
+        + '<button class="opb-lib-up" title="' + opbEsc(t.update) + '">' + OPB_SVG_REFRESH + "</button>"
         + opbFavBtn(pid, name, img, !!favs[pid])
         + '<button class="opb-lib-del" title="' + opbEsc(t.remove) + '">✕</button>'
         + "</span></div>";
@@ -3179,10 +3458,11 @@ class OpenPlantbookWikiCard extends HTMLElement {
       };
     });
     // ⟳ Aktualisieren (pro Eintrag): openplantbook.get → Sync füllt Snapshot
+    // v6.5: force=true → erzwungener Neuladefetch (cache: false)
     container.querySelectorAll(".opb-lib-up").forEach((btn) => {
       btn.onclick = (ev) => {
         ev.stopPropagation();
-        opbLibraryRefresh(self._hass, [btn.closest(".opb-lib-item").dataset.pid]);
+        opbLibraryRefresh(self._hass, [btn.closest(".opb-lib-item").dataset.pid], true);
         self._render();
       };
     });
@@ -3194,15 +3474,20 @@ class OpenPlantbookWikiCard extends HTMLElement {
         self._render();
       };
     });
-    // Global "⟳ Alle aktualisieren"
+    // Global "⟳ Alle aktualisieren" (v6.5: force=true)
     const allBtn = container.querySelector(".opb-lib-refresh-all");
     if (allBtn) {
       allBtn.onclick = () => {
         const lib = opbCacheLoad().library || {};
-        opbLibraryRefresh(self._hass, Object.keys(lib));
+        opbLibraryRefresh(self._hass, Object.keys(lib), true);
         self._render();
       };
     }
+    // v6.5: Export/Import – geräteübergreifende Datenübernahme
+    const expBtn = container.querySelector(".opb-lib-export");
+    if (expBtn) expBtn.onclick = () => opbExportLibrary(self._hass, self);
+    const impBtn = container.querySelector(".opb-lib-import");
+    if (impBtn) impBtn.onclick = () => opbPickImportFile(self);
     this._bindFavButtons(container);
   }
 
@@ -3450,10 +3735,14 @@ class OpenPlantbookWikiCard extends HTMLElement {
     const results = entry ? (entry.results || {}) : {};
 
     statusEl.innerHTML = "";
-    if (this._searchErr) {
+    if (this._rlMsg) {
+      // v6.5: Rate-Limit-Pause – dezent (blau), Auto-Retry läuft im Hintergrund
+      statusEl.innerHTML = '<span class="opb-rl-hint">⏳ ' + opbEsc(t.rateLimited) + "</span>";
+    } else if (this._searchErr) {
       // v6.3 (B3): Service-Fehler sichtbar + Retry – kein Endlos-"Suche läuft…"
       statusEl.innerHTML = '<span class="opb-search-err">⚠ ' + opbEsc(t.searchFail)
-        + "</span>" + '<button class="opb-refresh">⟳ ' + opbEsc(t.retry) + "</button>";
+        + "</span>" + '<button class="opb-refresh">' + OPB_SVG_REFRESH
+        + '<span>' + opbEsc(t.retry) + "</span></button>";
       const rb = statusEl.querySelector(".opb-refresh");
       if (rb) rb.onclick = () => this._doSearch(this._query, true);
     } else if (this._searching) {
@@ -3738,8 +4027,9 @@ class OpenPlantbookPlantCard extends HTMLElement {
   /* Karten-Picker (v5): lauffähige Start-Config (species fehlt sonst →
      setConfig() würde werfen und der Picker die Karte aussortieren). */
   static getStubConfig() {
-    // v6.3: gültiger pid als Testpflanze – "monstera" allein → 404 (detail
-    // braucht den vollen Namen, z. B. "monstera deliciosa"/"fuchsia triphylla")
+    // v6.3: gültiger pid als Testpflanze – nur der Gattungsname (z. B.
+    // "diphylleia") → 404; detail braucht den vollen Namen (live verifiziert:
+    // "diphylleia grayi"/"fuchsia triphylla" funktionieren)
     return { species: "fuchsia triphylla" };
   }
 
@@ -3788,7 +4078,9 @@ class OpenPlantbookPlantCard extends HTMLElement {
       console.warn("[openplantbook] Random-Modus: Suche nicht startbar (Alias „"
         + alias + "“):", e);
       self._roll = null;
-      self._rollErr = true;
+      // v6.5: Rate-Limit-Fehler → eigener Hinweis statt generischem Roll-Fehler
+      self._rollErr = opbRLError(e)
+        ? opbGetT(self._hass, opbEffectiveLang(self._config)).rateLimited : true;
       self._render();
       return;
     }
@@ -3799,7 +4091,9 @@ class OpenPlantbookPlantCard extends HTMLElement {
         if (!self._roll || self._roll.alias !== alias) return; // schon abgelöst
         if (self._rollTimer) { clearTimeout(self._rollTimer); self._rollTimer = null; }
         self._roll = null;
-        self._rollErr = true;
+        // v6.5: Rate-Limit-Fehler → eigener Hinweis (Cooldown ist scharf)
+        self._rollErr = opbRLError(err)
+          ? opbGetT(self._hass, opbEffectiveLang(self._config)).rateLimited : true;
         self._render();
       });
     }
@@ -3848,18 +4142,25 @@ class OpenPlantbookPlantCard extends HTMLElement {
   /* v6.3 (B3/D2): gesicherter get-Call – Service-Fehler (Rate-Limit, Auth,
      Race-Guard der Integration) werden hier abgefangen und als SICHTBARER
      Fehler + Retry-Button gerendert (nie Endlos-Zustand). */
-  _fetchGuarded(hass, sp) {
+  /* v6.5: force=true (manueller Refresh/Retry) umgeht den 24-h-Cache der
+     Integration (cache: false) – vorher las der ⟳-Knopf nur gecachte Daten
+     und wirkte wie ein No-Op („Knopf tut nichts“, kein Fehler).
+     Returns: die Promise des Service-Calls (fürs Busy-Feedback). */
+  _fetchGuarded(hass, sp, force) {
     if (!sp) return;
     if (this._fetchDeadline === null) {
       this._fetchDeadline = Date.now() + OPB_FETCH_TIMEOUT_MS;
     }
     const self = this;
+    const payload = { species: sp, include: "care" };
+    if (force) payload.cache = false;
     let p;
     try {
-      p = hass.callService(OPB_DOMAIN, "get", { species: sp, include: "care" });
+      p = hass.callService(OPB_DOMAIN, "get", payload);
     } catch (e) {
       console.info("[openplantbook] openplantbook.get nicht startbar (" + sp + "):", e);
-      self._dataErr = true;
+      self._dataErr = opbRLError(e)
+        ? opbGetT(self._hass, opbEffectiveLang(self._config)).rateLimited : true;
       self._fetchDeadline = null;
       self._render();
       return;
@@ -3868,15 +4169,17 @@ class OpenPlantbookPlantCard extends HTMLElement {
       p.catch((err) => {
         console.info("[openplantbook] openplantbook.get fehlgeschlagen (" + sp + "):",
           (err && (err.message || err)) || err);
-        self._dataErr = true;
+        self._dataErr = opbRLError(err)
+          ? opbGetT(self._hass, opbEffectiveLang(self._config)).rateLimited : true;
         self._fetchDeadline = null;
         self._render();
       });
     }
+    return p;
   }
 
   /* v6.3 (B3/D2): Watchdog – liefert die Integration bei ungültigem pid {} ohne
-     Fehler zurück (404, z. B. "monstera" statt "monstera deliciosa"), entsteht
+     Fehler zurück (404, z. B. "diphylleia" statt "diphylleia grayi"), entsteht
      KEINE Entität und die Karte würde ewig warten. Nach OPB_FETCH_TIMEOUT_MS
      ohne Entität (und ohne Bibliotheks-Snapshot) → sichtbarer Fehler + Retry. */
   _watchFetch(hass) {
@@ -3897,11 +4200,17 @@ class OpenPlantbookPlantCard extends HTMLElement {
   /* v6.3: Retry-Knopf – Fehlerzustand räumen; Random-Modus ohne Art würfelt
      neu, sonst wird die Art erneut (gesichert) geladen. */
   _retryLoad() {
+    const cfg = this._config || {};
+    // v6.5: Rate-Limit-Cooldown aktiv → Hinweis statt nutzlosem 429-Call
+    if (opbRLActive()) {
+      this._dataErr = opbGetT(this._hass, opbEffectiveLang(cfg)).rateLimited;
+      this._render();
+      return;
+    }
     const hadRollErr = !!this._rollErr;
     this._rollErr = null;
     this._dataErr = null;
     this._fetchDeadline = null;
-    const cfg = this._config || {};
     // Roll-Fehler (oder Random-Modus ohne Species) → NEUER Wurf; Daten-Fehler
     // einer bekannten Pflanze → erneuter (gesicherter) Abruf
     if (hadRollErr || (!this._species && opbPlantMode(cfg) !== "fixed")) {
@@ -3910,7 +4219,8 @@ class OpenPlantbookPlantCard extends HTMLElement {
       return;
     }
     const sp = this._species || cfg.species;
-    if (sp) this._fetchGuarded(this._hass, sp);
+    // v6.5: manueller Retry = erzwungener Neuladefetch (cache: false)
+    if (sp) this._fetchGuarded(this._hass, sp, true);
     this._render();
   }
 
@@ -3920,7 +4230,9 @@ class OpenPlantbookPlantCard extends HTMLElement {
     // State pro Karten-Config namespaced (daily/interval/every_load)
     const state = { ts: Date.now(), species: pid, mode: opbPlantMode(this._config) };
     if (state.mode === "daily") state.day = opbLocalDayKey(new Date());
-    opbPlantStateSet(sig, state);
+    // v6.5: im fixed-Modus bleibt der manuelle Wurf (🎲) temporär – kein
+    // State-Write, damit der nächste Load die konfigurierte Art zeigt.
+    if (state.mode !== "fixed") opbPlantStateSet(sig, state);
     // Roll-History: letzte ~20 pids
     const cache = opbCacheLoad();
     cache.roll_history = Array.isArray(cache.roll_history) ? cache.roll_history : [];
@@ -3971,14 +4283,25 @@ class OpenPlantbookPlantCard extends HTMLElement {
           background: transparent; color: inherit; font-size: .8em; padding: 2px 4px;
           cursor: pointer; flex: none; max-width: 100%; }
         .opb-plant-refresh { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
-          background: transparent; color: inherit; font-size: .8em; padding: 2px 8px;
-          cursor: pointer; line-height: 1; flex: none; }
+          background: transparent; color: inherit; padding: 3px 6px; cursor: pointer;
+          line-height: 1; flex: none; display: inline-flex; align-items: center;
+          opacity: .9; }
+        .opb-plant-refresh:hover, .opb-plant-random:hover { opacity: 1; border-color: #2196f3; }
+        .opb-plant-refresh svg { display: block; }
+        .opb-plant-refresh.busy svg { animation: opbSpin 1s linear infinite; }
+        @keyframes opbSpin { to { transform: rotate(360deg); } }
+        .opb-plant-random { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
+          background: transparent; padding: 3px 6px; cursor: pointer; line-height: 1;
+          flex: none; display: inline-flex; align-items: center; opacity: .9; }
+        .opb-plant-random svg { display: block; }
         .opb-plant-pid { opacity: .6; font-style: italic; font-size: .9em; margin-top: 2px; }
         /* v6.3: Lade-Fehler sichtbar + Retry (nie Endlos-Zustand) */
         .opb-plant-err { color: #e67e22; font-size: .9em; }
         .opb-plant-retry { border: 1px solid rgba(128,128,128,.4); border-radius: 6px;
           background: transparent; color: inherit; font-size: .8em; padding: 1px 8px;
-          cursor: pointer; margin-left: 6px; }
+          cursor: pointer; margin-left: 6px; display: inline-flex; align-items: center;
+          gap: 4px; }
+        .opb-plant-retry svg { display: block; }
         /* v6.3 (D3): show_care – Pflegehinweise unter dem Bild (Opt-in) */
         .opb-plant-care { margin-top: 8px; border-top: 1px solid rgba(128,128,128,.25);
           padding-top: 6px; font-size: .92em; }
@@ -3989,7 +4312,8 @@ class OpenPlantbookPlantCard extends HTMLElement {
           <div class="opb-plant-top">
             <div class="opb-plant-title"></div>
             <select class="opb-plant-lang"></select>
-            <button class="opb-plant-refresh" title="${opbEsc(t.plantRefresh)}">⟳</button>
+            <button class="opb-plant-random" title="${opbEsc(t.randomPlant)}">${OPB_SVG_DICE}</button>
+            <button class="opb-plant-refresh" title="${opbEsc(t.plantRefresh)}">${OPB_SVG_REFRESH}</button>
           </div>
           <div class="opb-plant-pid"></div>
           <div class="opb-plant-care" style="display:none"></div>
@@ -4039,19 +4363,53 @@ class OpenPlantbookPlantCard extends HTMLElement {
       setTimeout(() => self._render(), 0);
     });
     // v6.2: ⟳ Pflanzendaten aktualisieren (show_image_refresh) – erzwingt
-    // openplantbook.get für die angezeigte Pflanze (Integration cached 24h)
+    // openplantbook.get für die angezeigte Pflanze
+    // v6.5: erzwingt jetzt ZUSÄTZLICH cache: false (echter Neuladefetch statt
+    // 24-h-Cache-Treffer) + Busy-Spinner + Rate-Limit-Abfrage
     const rfBtn = this.shadowRoot.querySelector(".opb-plant-refresh");
     rfBtn.onclick = (ev) => {
       ev.stopPropagation();
       const sp = self._species || self._config.species;
       if (!sp || !self._hass) return;
+      // v6.5: Cooldown aktiv → kein nutzloser 429-Call, blauer Hinweis
+      if (opbRLActive()) {
+        self._dataErr = opbGetT(self._hass, opbEffectiveLang(self._config)).rateLimited;
+        self._render();
+        return;
+      }
       // v6.3: manueller Refresh räumt den Fehlerzustand und nutzt den
       // gesicherten Fetch (Watchdog + sichtbarer Fehler bei Rejection)
       self._dataErr = null;
       self._fetchDeadline = null;
-      self._fetchGuarded(self._hass, sp);
+      rfBtn.classList.add("busy");
+      const done = () => rfBtn.classList.remove("busy");
+      let p;
+      try { p = self._fetchGuarded(self._hass, sp, true); } catch (e) { p = null; }
+      if (p && typeof p.then === "function") p.then(done, done);
+      else done();
       self._render();
     };
+    // v6.5: 🎲 manueller „Neue Zufallspflanze“-Trigger – startet einen neuen
+    // Roll (sucht → wählt → lädt). Im fixed-Modus bleibt der Wurf temporär
+    // (_applyRoll schreibt den State dann nicht).
+    const rndBtn = this.shadowRoot.querySelector(".opb-plant-random");
+    if (rndBtn) {
+      rndBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        if (!self._hass) return;
+        if (opbRLActive()) {
+          self._dataErr = opbGetT(self._hass, opbEffectiveLang(self._config)).rateLimited;
+          self._render();
+          return;
+        }
+        if (self._rollTimer) { clearTimeout(self._rollTimer); self._rollTimer = null; }
+        self._rollErr = null;
+        self._dataErr = null;
+        self._fetchDeadline = null;
+        self._startRoll(self._hass, self._plantSig(), 0);
+        self._render();
+      };
+    }
   }
 
   _render() {
@@ -4078,9 +4436,14 @@ class OpenPlantbookPlantCard extends HTMLElement {
         pidEl.textContent = t.picking;
       } else if (this._dataErr || this._rollErr) {
         // v6.3 (B3/D2): Fehler SICHTBAR + Retry – statt Endlos-Zustand
-        const msg = this._rollErr ? t.rollFail : t.loadFail;
+        // v6.5: _dataErr/_rollErr dürfen auch ein STRING sein (Rate-Limit-
+        // Hinweis) – dann wird der String angezeigt, sonst der feste Text
+        const msg = typeof this._rollErr === "string" ? this._rollErr
+          : typeof this._dataErr === "string" ? this._dataErr
+          : (this._rollErr ? t.rollFail : t.loadFail);
         pidEl.innerHTML = '<span class="opb-plant-err">⚠ ' + opbEsc(msg) + "</span>"
-          + '<button class="opb-plant-retry">⟳ ' + opbEsc(t.retry) + "</button>"
+          + '<button class="opb-plant-retry">' + OPB_SVG_REFRESH
+          + "<span>" + opbEsc(t.retry) + "</span></button>"
           + (this._rollErr ? "" : '<div style="font-size:.85em;opacity:.75">'
             + opbEsc(t.loadFailHint) + "</div>");
         const rb = pidEl.querySelector(".opb-plant-retry");
@@ -4427,7 +4790,7 @@ class OpbConfigForm extends HTMLElement {
     return `
         <div class="opb-cfg" style="display:flex;flex-direction:column;gap:12px;padding:4px 0;color:inherit">
           <label>Art (species – PFLICHT)<br>
-            <input class="cfg-species" type="text" style="width:100%" value="${opbEsc(c.species || "")}" placeholder="monstera deliciosa">
+            <input class="cfg-species" type="text" style="width:100%" value="${opbEsc(c.species || "")}" placeholder="diphylleia grayi">
             <small style="opacity:.7">pid exakt wie in den Suchergebnissen. Im Random-Modus
             (plant_mode) dient species nur als Fallback und als Namensraum-Zuordnung
             (State pro Karten-Config).</small></label>
@@ -4613,9 +4976,19 @@ window.customCards.push(
   { type: "openplantbook-plant-card", name: "OpenPlantbook Pflanze",
     description: "Pflanzenkarte – Klick öffnet ein Info-Fenster mit Pflegehinweisen (± Übersetzung) + Kopieren-Button und legt einen Bibliotheks-Eintrag an; optional Random-Modus (Pflanze des Tages / Intervall / jeder Load)" },
 );
-/* Diagnose-Marker (v6.4): In der Browser-Konsole `window.__openplantbookVersion`
-   prüfen – muss "6.4.0" sein. Steht dort undefined/6.3/6.2/6.1/6.0/5.2 (oder
-   fehlt der Log "v6.4.0 geladen"), dann lädt HA noch ein ALTES Resource bzw.
+/* ── Test-Hooks (werden NUR von tests/test-*.html genutzt – keine weiteren
+  Nebenwirkungen, keine Datenwege: reine Durchgriffe auf interne Funktionen) ── */
+window.__opbTestHooks = {
+  mergeImport: opbMergeImport,
+  rlActive: opbRLActive,
+  rlUntil: function () { return opbRLUntil; },
+  rlIsRateErr: opbRLIsRateErr,
+  rlBlock: function (ms) { opbRLUntil = Date.now() + (ms || 90000); },
+};
+
+/* Diagnose-Marker (v6.5): In der Browser-Konsole `window.__openplantbookVersion`
+   prüfen – muss "6.5.0" sein. Steht dort undefined/6.4/6.3/6.2/6.1/6.0/5.2 (oder
+   fehlt der Log "v6.5.0 geladen"), dann lädt HA noch ein ALTES Resource bzw.
    der Browser-Cache liefert eines → Resource austauschen + Hardrefresh. */
 window.__openplantbookVersion = OPB_VERSION;
-console.info("%c OpenPlantbook-Wiki-Cards v6.4.0 geladen ", "color:#4caf50;font-weight:bold");
+console.info("%c OpenPlantbook-Wiki-Cards v6.5.0 geladen ", "color:#4caf50;font-weight:bold");

@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Cards v6.5 – UI-Test-Harness</title>
+</head>
+<body>
+<h2>OpenPlantbook Cards v6.5 – UI-Test (Plant-Card Buttons, Rate-Limit, Export/Import)</h2>
+<div id="out">läuft…</div>
+
+<script>
+/* Fake-Storage, falls localStorage blockiert ist */
+(function () {
+  try { localStorage.setItem("__p", "1"); localStorage.removeItem("__p"); }
+  catch (e) {
+    const mem = {};
+    Object.defineProperty(window, "localStorage", { value: {
+      getItem: (k) => (k in mem ? mem[k] : null),
+      setItem: (k, v) => { mem[k] = String(v); },
+      removeItem: (k) => { delete mem[k]; },
+      clear: () => { Object.keys(mem).forEach((k) => delete mem[k]); },
+    }, configurable: true });
+  }
+})();
+
+/* Cache-Seed: 1 Bibliothekseintrag + 1 Favorit */
+localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+  library: {
+    "diphylleia grayi": { ts: 100, botanical: "Diphylleia grayi", display: "Diphylleia",
+                           care: { watering: "Water when dry" } },
+  },
+  favorites: { "diphylleia grayi": { ts: 100, name: "Diphylleia" } },
+  translations: {}, names: {}, history: [],
+}));
+
+window.__calls = [];
+window.hass = {
+  states: {}, language: "de",
+  callService: function (domain, service, data) {
+    window.__calls.push({ domain: domain, service: service, data: JSON.parse(JSON.stringify(data || {})) });
+    if (window.__rejectRate) {
+      return Promise.reject(new Error("The OpenPlantbook API rate limit was exceeded. Please try again later"));
+    }
+    return Promise.resolve({});
+  },
+  callWS: function () { return Promise.resolve({}); },
+};
+
+let loaded = false;
+const s = document.createElement("script");
+s.src = "../openplantbook-wiki-card.js";
+s.onload = function () { loaded = true; setTimeout(runTests, 80); };
+s.onerror = function () { document.getElementById("out").textContent = "wiki-card nicht geladen"; };
+document.head.appendChild(s);
+
+async function runTests() {
+  const R = [];
+  const ok = (name, cond, info) => R.push({ name: name, pass: !!cond, info: info || "" });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    ok("T00 wiki-card geladen", loaded);
+    ok("T01 Version-Marker 6.x", /^6\.\d+\.\d+$/.test(String(window.__openplantbookVersion || "")),
+       "got: " + window.__openplantbookVersion);
+
+    /* ── Plant-Card (fixed-Modus): Buttons + Icons ── */
+    const card = document.createElement("openplantbook-plant-card");
+    card.setConfig({ species: "fuchsia triphylla", plant_mode: "fixed" });
+    document.body.appendChild(card);
+    card.hass = window.hass;
+    await wait(60);
+    const sr = card.shadowRoot;
+    ok("T02 ⟳-Button mit SVG-Icon", !!sr.querySelector(".opb-plant-refresh svg"));
+    ok("T03 🎲-Zufalls-Button mit SVG-Icon", !!sr.querySelector(".opb-plant-random svg"));
+    ok("T04 SVGs blau (#2196f3)", /2196f3/.test(sr.querySelector(".opb-plant-refresh").innerHTML)
+       && /2196f3/.test(sr.querySelector(".opb-plant-random").innerHTML));
+
+    const gets = () => window.__calls.filter((c) => c.service === "get");
+    ok("T05 Initial-Load: 1× get OHNE cache-Flag (Cache Nutzung ok)",
+       gets().length === 1 && gets()[0].data.cache === undefined, JSON.stringify(window.__calls[0] || {}));
+
+    /* ⟳-Klick → get mit cache:false (ECHTER Refresh) */
+    sr.querySelector(".opb-plant-refresh").click();
+    await wait(40);
+    const g2 = gets().pop();
+    ok("T06 ⟳-Klick → get mit cache:false", !!g2 && g2.data.cache === false, JSON.stringify(g2 || {}));
+
+    /* 🎲-Klick → search (fixed-Modus: temporärer Roll) */
+    const s0 = window.__calls.filter((c) => c.service === "search").length;
+    sr.querySelector(".opb-plant-random").click();
+    await wait(40);
+    const s1 = window.__calls.filter((c) => c.service === "search").length;
+    ok("T07 🎲-Klick → search-Call", s1 >= s0 + 1, "searches " + s0 + "→" + s1);
+
+    /* ── Rate-Limit: EIGENE Karte (card2), damit der Roll von card1 nicht
+       ins Zählen reimt. card2 starts mit rejectRate → Initial-get wird
+       abgelehnt → Cooldown aktiv → Fehlerstring sichtbar → Klicks blockiert. ── */
+    window.__rejectRate = true;
+    const card2 = document.createElement("openplantbook-plant-card");
+    card2.setConfig({ species: "rl-test plant", plant_mode: "fixed" });
+    document.body.appendChild(card2);
+    card2.hass = window.hass;
+    await wait(150); // Rejection verarbeitet → _dataErr = rateLimited-String
+    const rlCalls = () => window.__calls.filter((c) => c.data && c.data.species === "rl-test plant");
+    const errEl = card2.shadowRoot.querySelector(".opb-plant-err");
+    ok("T08 RL-Fehler sichtbar (rateLimited-Text)",
+       !!errEl && /API-Pause/i.test(errEl.textContent), errEl ? errEl.textContent.slice(0, 70) : "kein Fehler-Element");
+    const n1 = rlCalls().length;
+    card2.shadowRoot.querySelector(".opb-plant-refresh").click();
+    card2.shadowRoot.querySelector(".opb-plant-random").click();
+    await wait(80);
+    ok("T09 RL-Cooldown: keine API-Calls mehr", rlCalls().length === n1,
+       rlCalls().length + " vs " + n1);
+    const H = window.__opbTestHooks;
+    ok("T10 rlIsRateErr erkennt Rate-Fehler korrekt",
+       H && H.rlIsRateErr(new Error("The OpenPlantbook API rate limit was exceeded")) === true
+       && H.rlIsRateErr(new Error("HTTP 429")) === true
+       && H.rlIsRateErr(new Error("404 not found")) === false);
+    /* fixed-Modus: Roll-State wird NICHT geschrieben (temporärer Wurf) */
+    const ps = JSON.parse(localStorage.getItem("opb_plantcard_state") || "{}");
+    const wroteState = Object.keys(ps).some((k) => ps[k] && ps[k].mode === "fixed");
+    ok("T11 fixed-Modus: 🎲-Roll schreibt keinen State", !wroteState, JSON.stringify(ps).slice(0, 80));
+    window.__rejectRate = false;
+    card2.remove();
+
+    /* ── Wiki-Card: Bibliothek-View + Export/Import ── */
+    const wiki = document.createElement("openplantbook-wiki-card");
+    wiki.setConfig({ inject_translations: false, language: "de" });
+    document.body.appendChild(wiki);
+    wiki.hass = window.hass;
+    await wait(80);
+    const libTab = wiki.shadowRoot.querySelector(".opb-favtab.lib");
+    ok("T12 Bibliothek-Tab vorhanden", !!libTab);
+    if (libTab) { libTab.click(); await wait(80); }
+    const wr = wiki.shadowRoot;
+    const head = wr.querySelector(".opb-history-head");
+    ok("T13 Bibliothek-Head mit Eintrag-Zählung (1)", !!head && /\(1\)/.test(head.textContent),
+       head ? head.textContent.slice(0, 60) : "kein Head");
+    ok("T14 Export-Button", !!wr.querySelector(".opb-lib-export"));
+    ok("T15 Import-Button", !!wr.querySelector(".opb-lib-import"));
+    ok("T16 „Alle aktualisieren“ mit SVG", !!wr.querySelector(".opb-lib-refresh-all svg"));
+    ok("T17 Eintrag-⟳ mit SVG", !!wr.querySelector(".opb-lib-up svg"));
+
+    /* Export: Payload abfangen */
+    let exportPayload = null;
+    const origCreate = URL.createObjectURL;
+    const origAnchorClick = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = function (blob) { blob.text().then((t) => { exportPayload = t; }); return "blob:test"; };
+    HTMLAnchorElement.prototype.click = function () {};
+    wr.querySelector(".opb-lib-export").click();
+    await wait(100);
+    URL.createObjectURL = origCreate;
+    HTMLAnchorElement.prototype.click = origAnchorClick;
+    let parsed = null;
+    try { parsed = JSON.parse(exportPayload || ""); } catch (e) {}
+    ok("T18 Export-Payload gültig (kind + library + favorites)",
+       !!parsed && parsed.kind === "openplantbook-cards-export"
+       && !!parsed.library["diphylleia grayi"] && !!parsed.favorites["diphylleia grayi"]);
+
+    /* Import-Merge (direkt über Test-Hook): neuer gewinnt, älterer nicht,
+       Favoriten-Vereinigung, translations-Merge */
+    ok("T19 Test-Hooks verfügbar", !!H && typeof H.mergeImport === "function");
+    const merged = H.mergeImport({
+      kind: "openplantbook-cards-export",
+      library: {
+        "diphylleia grayi": { ts: 50, botanical: "ALTER-WIRD-NICHT-GEWONNEN", care: {} },
+        "anthurium": { ts: 200, botanical: "Anthurium", care: { watering: "x" } },
+      },
+      favorites: { "anthurium": { ts: 1, name: "A" } },
+      translations: { "anthurium|de": { ts: 5, map: { watering: "Gieß" } } },
+      names: {},
+    });
+    const cache = JSON.parse(localStorage.getItem("opb_wiki_cache_v2"));
+    ok("T20 Import zählt Einträge", merged > 0, "merged: " + merged);
+    ok("T21 Neuer Eintrag übernommen", !!cache.library["anthurium"]);
+    ok("T22 Älterer Eintrag überschreibt nicht",
+       cache.library["diphylleia grayi"].botanical === "Diphylleia grayi");
+    ok("T23 Favoriten-Vereinigung", !!cache.favorites["anthurium"] && !!cache.favorites["diphylleia grayi"]);
+    ok("T24 translations gemergt", !!cache.translations["anthurium|de"]);
+
+    /* renamed-Schutz: umbenannter Eintrag behält display */
+    cache.library["diphylleia grayi"].renamed = true;
+    cache.library["diphylleia grayi"].display = "Meine Diphylleia";
+    cache.library["diphylleia grayi"].ts = 1;
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify(cache));
+    H.mergeImport({
+      kind: "openplantbook-cards-export",
+      library: { "diphylleia grayi": { ts: 999, botanical: "NEU", display: "FREMDER-NAME", care: {} } },
+      favorites: {}, translations: {}, names: {},
+    });
+    const c2 = JSON.parse(localStorage.getItem("opb_wiki_cache_v2"));
+    ok("T25 renamed bleibt erhalten (display), botanical atualisiert",
+       c2.library["diphylleia grayi"].display === "Meine Diphylleia"
+       && c2.library["diphylleia grayi"].botanical === "NEU");
+
+    /* Ungültige Import-Datei wirft sauber */
+    let threw = false;
+    try { H.mergeImport({ foo: 1 }); } catch (e) { threw = true; }
+    ok("T26 Ungültiger Import wirft Fehler", threw);
+  } catch (e) {
+    R.push({ name: "EXCEPTION", pass: false, info: (e && e.stack) || String(e) });
+  }
+  const passed = R.filter((r) => r.pass).length;
+  document.getElementById("out").innerHTML = "<b>" + passed + "/" + R.length + " Tests bestanden</b><ul>"
+    + R.map((r) => '<li style="color:' + (r.pass ? "green" : "red") + '">'
+      + (r.pass ? "✓" : "✗") + " " + r.name + (r.info ? " — " + r.info : "") + "</li>").join("")
+    + "</ul>";
+  window.__testResults = R;
+}
+</script>
+</body>
+</html>
