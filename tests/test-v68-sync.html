@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Cards v6.8 – Server-Cache-Sync-Test (opb_cache)</title>
+</head>
+<body>
+<h2>OpenPlantbook Cards v6.8 – Server-Cache-Sync (geräteübergreifend)</h2>
+<pre id="results">läuft…</pre>
+
+<script>
+(function () {
+  try { localStorage.setItem("__p", "1"); localStorage.removeItem("__p"); }
+  catch (e) {
+    const mem = {};
+    Object.defineProperty(window, "localStorage", { value: {
+      getItem: (k) => (k in mem ? mem[k] : null),
+      setItem: (k, v) => { mem[k] = String(v); },
+      removeItem: (k) => { delete mem[k]; },
+      clear: () => { Object.keys(mem).forEach((k) => delete mem[k]); },
+    }, configurable: true });
+  }
+})();
+
+/* ── Fake-Server: simuliert die opb_cache-Integration (inkl. ts-Merge) ── */
+function tsOf(v) {
+  if (v && typeof v === "object" && typeof v.ts === "number") return v.ts;
+  if (typeof v === "number") return v;
+  return -1;
+}
+function mkServer(initial) {
+  const store = initial || {};
+  return {
+    store: store,
+    calls: { ping: 0, get: 0, merge: 0, setSection: 0 },
+    handle: function (msg) {
+      const self = this;
+      if (msg.type === "opb_cache/ping") {
+        self.calls.ping++;
+        return Promise.resolve({ ok: true, version: "1.0.0", namespaces: Object.keys(store) });
+      }
+      if (msg.type === "opb_cache/get_namespace") {
+        self.calls.get++;
+        return Promise.resolve({ sections: store[msg.namespace] || {} });
+      }
+      if (msg.type === "opb_cache/merge_namespace") {
+        self.calls.merge++;
+        const ns = store[msg.namespace] = store[msg.namespace] || {};
+        let updated = 0;
+        Object.keys(msg.sections || {}).forEach((sec) => {
+          const cur = (ns[sec] && typeof ns[sec] === "object" && !Array.isArray(ns[sec]))
+            ? ns[sec] : (ns[sec] = {});
+          Object.keys(msg.sections[sec]).forEach((k) => {
+            const inc = msg.sections[sec][k], c = cur[k];
+            if (c === undefined || tsOf(inc) >= tsOf(c)) { cur[k] = inc; updated++; }
+          });
+        });
+        return Promise.resolve({ ok: true, updated: updated });
+      }
+      if (msg.type === "opb_cache/set_section") {
+        self.calls.setSection++;
+        store[msg.namespace] = store[msg.namespace] || {};
+        store[msg.namespace][msg.section] = msg.value;
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.reject(new Error("Message handler not found: " + msg.type));
+    },
+  };
+}
+function mkHass(server) {
+  const h = {
+    states: {}, language: "de",
+    callService: function () { return Promise.resolve({}); },
+    callWS: function () { return Promise.resolve({}); },
+  };
+  h.connection = {
+    sendMessagePromise: server
+      ? function (m) { return server.handle(m); }
+      : function (m) { return Promise.reject(new Error("Message handler not found: " + m.type)); },
+  };
+  return h;
+}
+function resetCache() {
+  localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+    library: {}, favorites: {}, translations: {}, names: {}, history: [],
+  }));
+}
+function getCache() { return JSON.parse(localStorage.getItem("opb_wiki_cache_v2") || "{}"); }
+const S = () => window.__opbCacheSync;
+
+let loaded = false;
+const s1 = document.createElement("script");
+s1.src = "../openplantbook-wiki-card.js";
+s1.onload = function () { loaded = true; setTimeout(runTests, 150); };
+s1.onerror = function () { document.getElementById("results").textContent = "wiki-card nicht geladen"; };
+document.head.appendChild(s1);
+
+async function runTests() {
+  const R = [];
+  const ok = (name, cond, info) => R.push({ name: name, pass: !!cond, info: info || "" });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    /* ── T0: Version + Sync-API ── */
+    ok("T00 wiki-card geladen + v6.8.x", loaded && /^6\.8\.\d+$/.test(String(window.__openplantbookVersion || "")),
+       String(window.__openplantbookVersion));
+    ok("T01 __opbCacheSync vorhanden (stats/_test.init)", !!S() && typeof S().stats === "function"
+       && typeof S()._test.init === "function");
+
+    /* ── T10: hass ohne connection → kein Absturz, mode bleibt off ── */
+    const hassNoConn = { states: {}, language: "de" };
+    let threw = null;
+    try { await S()._test.init(hassNoConn); } catch (e) { threw = e; }
+    ok("T10a hass ohne connection → kein Crash", !threw || threw.code === undefined,
+       threw ? String(threw) : "ok");
+    ok("T10b mode bleibt off", S().stats().mode === "off", JSON.stringify(S().stats()));
+
+    /* ── T11: hass MIT connection, aber Integration fehlt (ping reject) ── */
+    resetCache();
+    const hassNoIntegration = mkHass(null);
+    const r11 = await S()._test.init(hassNoIntegration);
+    ok("T11a ping-Fehler → false, kein Crash", r11 === false);
+    ok("T11b mode off + lastFail gesetzt", S().stats().mode === "off" && S()._test.state.lastFail > 0);
+    clearInterval(S()._test.state.retryTimer); S()._test.state.retryTimer = null;
+
+    /* ── T12: Migration – lokaler Bestand landet auf dem Server ── */
+    resetCache();
+    const c = getCache();
+    c.library["aloe vera"] = { ts: 1000, botanical: "Aloe vera", display: "Aloe", care: { watering: "W1" } };
+    c.translations["aloe vera|de"] = { ts: 1000, map: { watering: "Gieß-Text" } };
+    c.favorites["aloe vera"] = { ts: 1000, name: "Aloe" };
+    c.history = [{ type: "query", value: "aloe", ts: 1000 }];
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify(c));
+    const server1 = mkServer();
+    const hass1 = mkHass(server1);
+    const r12 = await S()._test.init(hass1);
+    ok("T12a Init erfolgreich (mode active)", r12 === true && S().stats().mode === "active");
+    const ns = server1.store["opb_wiki"] || {};
+    ok("T12b library+translations+favorites auf Server", !!ns.library && !!ns.library["aloe vera"]
+       && !!ns.translations && !!ns.translations["aloe vera|de"] && !!ns.favorites && !!ns.favorites["aloe vera"],
+       JSON.stringify(Object.keys(ns)));
+    ok("T12c history per set_section", Array.isArray(ns.history) && ns.history.length === 1);
+
+    /* ── T13: FRISCHER Browser (localStorage leer) → alles kommt vom Server ── */
+    localStorage.removeItem("opb_wiki_cache_v2");
+    const hass2 = mkHass(server1);
+    const r13 = await S()._test.pull(hass2);
+    const c13 = getCache();
+    ok("T13a Pull mergt Serverdaten in frischen Browser", !!c13.library && !!c13.library["aloe vera"]
+       && !!c13.translations["aloe vera|de"] && !!c13.favorites["aloe vera"],
+       "changed=" + r13);
+    ok("T13b history übernommen", Array.isArray(c13.history) && c13.history.length === 1);
+
+    /* ── T14: Konflikt – neuerer ts gewinnt (beide Richtungen) ── */
+    const server14 = mkServer({ opb_wiki: { translations: { "fuchsia triphylla|de": { ts: 2000, map: { watering: "SERVER-2000" } } } } });
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+      translations: { "fuchsia triphylla|de": { ts: 1000, map: { watering: "LOKAL-1000" } } },
+    }));
+    const hass14 = mkHass(server14);
+    await S()._test.pull(hass14);
+    let cur = getCache().translations["fuchsia triphylla|de"];
+    ok("T14a Server neuer → Server gewinnt", cur.ts === 2000 && cur.map.watering === "SERVER-2000",
+       JSON.stringify(cur));
+    const c14 = getCache();
+    c14.translations["fuchsia triphylla|de"] = { ts: 3000, map: { watering: "LOKAL-3000" } };
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify(c14));
+    await S()._test.push(hass14);
+    const srv14 = server14.store.opb_wiki.translations["fuchsia triphylla|de"];
+    ok("T14b lokal neuer → Server übernimmt 3000", srv14.ts === 3000 && srv14.map.watering === "LOKAL-3000");
+    await S()._test.pull(hass14);
+    ok("T14c Pull überschreibt neueren lokalen Wert nicht", getCache().translations["fuchsia triphylla|de"].ts === 3000);
+
+    /* ── T15: history = Union (Geräte behalten je ihre Begriffe) ── */
+    const h = S()._test.mergeHistory(
+      [{ type: "query", value: "aloe", ts: 100 }],
+      [{ type: "query", value: "Monstera", ts: 200 }, { type: "query", value: "aloe", ts: 50 }]);
+    ok("T15a Union beider Geräte", h.history.length === 2
+       && h.history.map((x) => x.value).sort().join(",") === "Monstera,aloe"
+       || (h.history.length === 2 && h.history.map((x) => x.value).sort().join(",") === "aloe,Monstera"));
+    ok("T15b neuerer ts pro Wert", h.history.find((x) => x.value === "aloe").ts === 100);
+
+    /* ── T16: Tombstones (library_removed = Zahl) mergen ── */
+    const merged = {};
+    S()._test.mergeObj(merged, { "aloe vera": 5000 });
+    S()._test.mergeObj(merged, { "aloe vera": 3000 });
+    ok("T16a Zahl-Tombstones: neuer gewinnt", merged["aloe vera"] === 5000);
+
+    /* ── T17: entprellter Push nach fremdem Write (setItem-Pfad = Injector) ── */
+    S()._test.state.mode = "active";
+    S()._test.state.hassRef = hass14;
+    S()._test.state.installed = true;
+    const mergeBefore = server14.calls.merge;
+    const cache17 = getCache();
+    cache17.names = cache17.names || {};
+    cache17.names["neue pflanze|de"] = { ts: Date.now(), names: ["NP"] };
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify(cache17));
+    S()._test.schedulePush();
+    await wait(1900);
+    ok("T17a Write → entprellter Push ausgelöst", server14.calls.merge > mergeBefore,
+       "merge " + mergeBefore + "→" + server14.calls.merge);
+    ok("T17b names-Sektion auf Server", !!server14.store.opb_wiki.names["neue pflanze|de"]);
+
+    /* ── T18: Karten-Ende-zu-Ende: set hass → opbSyncMaybe → active ── */
+    S()._test.state.mode = "off"; S()._test.state.installed = false; S()._test.state.initRunning = false;
+    S()._test.state.lastFail = 0; // Cooldown simuliert abgelaufen (wie nach 60 s)
+    clearInterval(S()._test.state.retryTimer); S()._test.state.retryTimer = null;
+    const server18 = mkServer();
+    const hass18 = mkHass(server18);
+    const card = document.createElement("openplantbook-wiki-card");
+    card.setConfig({ type: "custom:openplantbook-wiki-card", language: "de" });
+    document.body.appendChild(card);
+    card.hass = hass18;
+    await wait(300);
+    ok("T18a set hass hat Sync initialisiert", S().stats().mode === "active",
+       JSON.stringify(S().stats()));
+    ok("T18b Karte in cards-Registry", S()._test.state.cards.indexOf(card) >= 0);
+    card.remove();
+
+    /* ── T19: visibilitychange→hidden = Sofort-Flush ── */
+    const ssBefore = server18.calls.setSection;
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await wait(100);
+    ok("T19a hidden → set_section sofort (kein Debounce-Warten)", server18.calls.setSection > ssBefore,
+       "setSection " + ssBefore + "→" + server18.calls.setSection);
+  } catch (e) {
+    R.push({ name: "EXCEPTION", pass: false, info: (e && e.stack) || String(e) });
+  }
+  const passed = R.filter((r) => r.pass).length;
+  document.getElementById("results").textContent = passed + "/" + R.length + " Tests bestanden\n"
+    + R.map((r) => (r.pass ? "✓ " : "✗ ") + r.name + (r.info ? " — " + r.info : "")).join("\n");
+  window.__testResults = R;
+}
+</script>
+</body>
+</html>

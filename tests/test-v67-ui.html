@@ -119,7 +119,7 @@ async function runTests() {
     /* ── T0: Laden + Versionen ── */
     ok("T00 wiki-card + injector geladen", loadedWiki && !window.__wikiLoadError
        && loadedInject && !window.__injectLoadError);
-    ok("T01 Version-Marker wiki 6.7.x", /^6\.7\.\d+$/.test(String(window.__openplantbookVersion || "")),
+    ok("T01 Version-Marker wiki 6.x", /^6\.\d+\.\d+$/.test(String(window.__openplantbookVersion || "")),
        "got: " + window.__openplantbookVersion);
     ok("T02 Version-Marker injector 1.x", /^1\.\d+\.\d+$/.test(String((window.__openplantbookCareInjector || {}).version || "")),
        "got: " + (window.__openplantbookCareInjector || {}).version);

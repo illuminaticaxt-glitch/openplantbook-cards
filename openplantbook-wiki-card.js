@@ -52,6 +52,23 @@
  *   Übersetzen-Knopf nicht mehr ewig „⏳“ zeigen – Timeout = sichtbarer
  *   Fehler + erneuter Versuch möglich (⟳ ist ja immer da).
  *
+ * ── NEU in v6.8 ─────────────────────────────────────────────────────────
+ * • SERVER-CACHE-SYNC (geräteübergreifend, persistent): Mit der optionalen
+ *   Mini-Integration `opb_cache` (integration/opb_cache/ im Repo → nach
+ *   custom_components/ kopieren + HA-Start + Eintrag „OpenPlantbook Cache“
+ *   in den Integrationen) wird der Card-Cache ZUSÄTZLICH auf dem Server
+ *   (.storage/opb_cache.json) gespiegelt:
+ *   – Beim Start: Pull → Merge (neuerer ts gewinnt) in den localStorage-
+ *     Spiegel → eine frische Übersetzung von PC A erscheint auf PC B, ohne
+ *     dass dort irgendetwas gedrückt werden muss.
+ *   – Jede lokale Änderung (Push, 1,5 s entprellt) landet auf dem Server;
+ *     auch der Injector schreibt dorthin (setItem-Hook).
+ *   – Periodischer Pull (90 s) + sofortiger Push beim Tab-Wechsel (Firefox
+ *     räumt beim Schließen sonst alles weg) + Merge des Verlaufs (Union).
+ *   – Ohne Integration: exakt das bisherige Verhalten (nur localStorage),
+ *     keine Fehler – die Karte prüft per WS-Ping und schaltet still zurück.
+ *   Diagnose: Konsole „Server-Cache aktiv“ + `window.__opbCacheSync`.
+ *
  * ── NEU in v6.7.1 ───────────────────────────────────────────────────────
  * • INJECT-ROBUSTHEIT: Der Care-Injector (v1.2) wird bei JEDEM hass-Update
  *   über ensureInstalled() nachgeprüft und bei Bedarf NEU installiert
@@ -530,7 +547,7 @@
  * Übersetzungen werden erkannt und mit partial/missing markiert (s. o.).
  */
 
-const OPB_VERSION = "6.7.1"; // Diagnose-Marker (window.__openplantbookVersion)
+const OPB_VERSION = "6.8.0"; // Diagnose-Marker (window.__openplantbookVersion)
 const OPB_DOMAIN = "openplantbook";
 const OPB_SEARCH = "openplantbook.search_result";
 const OPB_CACHE_KEY = "opb_wiki_cache_v2";
@@ -849,6 +866,253 @@ function opbInjectVerifyPath(hass, res) {
     }
   } catch (e) { out.detail = String((e && e.message) || e); }
   return out;
+}
+
+/* ═══ v6.8: Server-Cache-Sync (optionale Integration `opb_cache`) ═══════
+ * localStorage bleibt der schnelle OFFLINE-SPIEGEL; die `opb_cache`-
+ * Integration (mini, WS-API, .storage/opb_cache.json) macht den Cache
+ * SERVERSEITIG persistent + geräteübergreifend. Ohne Integration: alles
+ * bleibt exakt wie bisher (mode "off", keine Fehler).
+ *
+ * Datenfluss:
+ *   set hass → opbSyncMaybe → Ping opb_cache/ping
+ *     ✓ → mode "active": Pull (get_namespace) → Merge in localStorage
+ *         (pro Eintrag: neuerer `ts` gewinnt; Verlauf = Union) → Re-Render
+ *         → Push aller lokalen Object-Sektionen (merge_namespace, 1,5 s
+ *         entprellt) + history/roll_history per set_section.
+ *     ✗ → mode "off": Retry-Ping alle 60 s (HA ggf. neu gestartet).
+ *   Jede opbCacheSave + fremde Writes (Injector via setItem-Hook)
+ *   → entprellter Push. visibilitychange→hidden: sofortiger Flush-Push.
+ *   Periodischer Pull alle 90 s hält mehrere Geräte konsistent.
+ * Diagnose: window.__opbCacheSync (stats/pullNow/pushNow). */
+const OPB_SYNC_NS = "opb_wiki";
+/* Sektionen mit {key: {ts,…}}-Struktur → serverseitiger Eintrags-Merge */
+const OPB_SYNC_SECTIONS = ["library", "library_removed", "favorites",
+  "translations", "names", "searches"];
+const opbSync = {
+  mode: "off",            // "off" (Integration fehlt) | "active"
+  hassRef: null,          // aktuelles hass-Objekt (für Push-Timer)
+  cards: [],              // registrierte Karten (für Re-Render nach Pull)
+  installed: false,       // Initialisierung erfolgreich
+  initRunning: false,
+  lastFail: 0,            // Cooldown gegen Ping-Spam ohne Integration
+  retryTimer: null,
+  pullTimer: null,
+  pushTimer: null,
+  suppressPush: false,    // während Pull-Merge: kein Push-Echo
+  setItemPatched: false,
+  lastPull: 0, lastPush: 0, pushes: 0, pulls: 0, errors: 0,
+  lastError: "",
+};
+
+function opbSyncWs(hass, type, extra) {
+  return hass.connection.sendMessagePromise(
+    Object.assign({ type: type }, extra || {}));
+}
+
+/* Zeitstempel eines Cache-Eintrags ({ts} Objekt oder rohe Zahl –
+   library_removed-Tombstones sind Zahlen). */
+function opbSyncTs(v) {
+  if (v && typeof v === "object" && typeof v.ts === "number") return v.ts;
+  if (typeof v === "number") return v;
+  return -1;
+}
+
+/* Objekt-Sektion mergen: incoming ist neuer/nicht da → übernehmen. */
+function opbSyncMergeObj(target, incoming) {
+  let changed = false;
+  if (!incoming || typeof incoming !== "object") return false;
+  Object.keys(incoming).forEach((k) => {
+    const inc = incoming[k];
+    const cur = target[k];
+    if (cur === undefined || opbSyncTs(inc) >= opbSyncTs(cur)) {
+      target[k] = inc;
+      changed = true;
+    }
+  });
+  return changed;
+}
+
+/* Verlauf (Array {value, ts}) als UNION mergen – neuerer ts pro Wert. */
+function opbSyncMergeHistory(localHist, incomingHist) {
+  const byVal = {};
+  const push = (h) => {
+    if (!h || typeof h !== "object" || !h.value) return;
+    const k = String(h.value).toLowerCase();
+    const cur = byVal[k];
+    if (!cur || (h.ts || 0) >= (cur.ts || 0)) byVal[k] = h;
+  };
+  (Array.isArray(localHist) ? localHist : []).forEach(push);
+  (Array.isArray(incomingHist) ? incomingHist : []).forEach(push);
+  const merged = Object.keys(byVal).map((k) => byVal[k])
+    .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+    .slice(0, OPB_HISTORY_LIMIT);
+  const before = JSON.stringify(Array.isArray(localHist) ? localHist : []);
+  const after = JSON.stringify(merged);
+  return { history: merged, changed: before !== after };
+}
+
+/* Pull: Server-Sektionen in den lokalen Cache mergen (kein Push-Echo). */
+async function opbSyncPull(hass) {
+  const res = await opbSyncWs(hass, "opb_cache/get_namespace", { namespace: OPB_SYNC_NS });
+  const sections = (res && res.sections) || {};
+  const cache = opbCacheLoad();
+  let changed = false;
+  OPB_SYNC_SECTIONS.forEach((sec) => {
+    if (sections[sec] && typeof sections[sec] === "object") {
+      if (!cache[sec] || typeof cache[sec] !== "object") cache[sec] = {};
+      if (opbSyncMergeObj(cache[sec], sections[sec])) changed = true;
+    }
+  });
+  if (sections.history !== undefined) {
+    const h = opbSyncMergeHistory(cache.history, sections.history);
+    cache.history = h.history;
+    if (h.changed) changed = true;
+  }
+  if (Array.isArray(sections.roll_history) && sections.roll_history.length
+      && (!Array.isArray(cache.roll_history) || !cache.roll_history.length)) {
+    cache.roll_history = sections.roll_history.slice(0, 20);
+    changed = true;
+  }
+  if (changed) {
+    opbSync.suppressPush = true;
+    try { opbCacheSave(cache); } finally { opbSync.suppressPush = false; }
+  }
+  opbSync.lastPull = Date.now();
+  opbSync.pulls++;
+  return changed;
+}
+
+/* Push: alle Object-Sektionen (Eintrags-Merge serverseitig) + history/roll. */
+async function opbSyncPush(hass) {
+  const cache = opbCacheLoad();
+  const sections = {};
+  OPB_SYNC_SECTIONS.forEach((sec) => {
+    if (cache[sec] && typeof cache[sec] === "object" && !Array.isArray(cache[sec])) {
+      sections[sec] = cache[sec];
+    }
+  });
+  await opbSyncWs(hass, "opb_cache/merge_namespace", { namespace: OPB_SYNC_NS, sections: sections });
+  await opbSyncWs(hass, "opb_cache/set_section", { namespace: OPB_SYNC_NS, section: "history", value: cache.history || [] });
+  if (Array.isArray(cache.roll_history)) {
+    await opbSyncWs(hass, "opb_cache/set_section", { namespace: OPB_SYNC_NS, section: "roll_history", value: cache.roll_history.slice(0, 20) });
+  }
+  opbSync.lastPush = Date.now();
+  opbSync.pushes++;
+}
+
+function opbSyncSchedulePush() {
+  if (opbSync.mode !== "active" || !opbSync.hassRef) return;
+  if (opbSync.suppressPush) return;
+  if (opbSync.pushTimer) clearTimeout(opbSync.pushTimer);
+  opbSync.pushTimer = setTimeout(() => {
+    opbSync.pushTimer = null;
+    opbSyncPush(opbSync.hassRef).catch((e) => {
+      opbSync.errors++;
+      opbSync.lastError = String((e && e.message) || e);
+      console.debug("[openplantbook] Server-Cache-Push fehlgeschlagen:", e);
+    });
+  }, 1500);
+}
+
+/* Sofort-Flush (Tab wird verborgen/Geschlossen – Firefox räumt localStorage
+   beim Schließen auf; der Server muss die Daten deshalb schon haben). */
+function opbSyncFlushNow() {
+  if (opbSync.mode !== "active" || !opbSync.hassRef) return;
+  if (opbSync.pushTimer) { clearTimeout(opbSync.pushTimer); opbSync.pushTimer = null; }
+  opbSyncPush(opbSync.hassRef).catch(() => { opbSync.errors++; });
+}
+
+function opbSyncRenderCards() {
+  opbSync.cards.forEach((c) => {
+    try { if (c && typeof c._render === "function") c._render(); } catch (e) { /* egal */ }
+  });
+}
+
+/* Initialisierung + Ping-Test. Bei Erfolg: Pull, Timers, Hook, sofort-Push
+   (Migration: lokaler Bestand landet auf dem Server). */
+async function opbSyncInit(hass) {
+  opbSync.hassRef = hass;
+  let ping = null;
+  try { ping = await opbSyncWs(hass, "opb_cache/ping"); } catch (e) { ping = null; }
+  if (!ping || ping.ok !== true) {
+    opbSync.lastFail = Date.now();
+    if (opbSync.mode === "active") { opbSync.mode = "off"; }
+    if (!opbSync.retryTimer) {
+      opbSync.retryTimer = setInterval(() => {
+        opbSyncInit(opbSync.hassRef).catch(() => {});
+      }, 60000);
+    }
+    return false;
+  }
+  if (opbSync.retryTimer) { clearInterval(opbSync.retryTimer); opbSync.retryTimer = null; }
+  const first = opbSync.mode !== "active";
+  opbSync.mode = "active";
+  opbSync.installed = true;
+  if (first) {
+    console.info("[openplantbook] Server-Cache aktiv (opb_cache) – Übersetzungen, Bibliothek, Favoriten & Suchcache werden geräteübergreifend geteilt.");
+    var visFlush = function () {
+      if (document.visibilityState === "hidden") opbSyncFlushNow();
+    };
+    document.addEventListener("visibilitychange", visFlush); // Standard-Pfad
+    window.addEventListener("pagehide", visFlush);           // Firefox/Safari-Randfall
+    if (!opbSync.setItemPatched && typeof Storage !== "undefined" && Storage.prototype) {
+      const origSet = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k) {
+        const r = origSet.apply(this, arguments);
+        if (k === OPB_CACHE_KEY) opbSyncSchedulePush();
+        return r;
+      };
+      opbSync.setItemPatched = true;
+    }
+    if (!opbSync.pullTimer) {
+      opbSync.pullTimer = setInterval(() => {
+        if (opbSync.mode !== "active" || !opbSync.hassRef) return;
+        opbSyncPull(opbSync.hassRef).then((changed) => {
+          if (changed) opbSyncRenderCards();
+        }).catch((e) => { opbSync.errors++; opbSync.lastError = String((e && e.message) || e); });
+      }, 90000);
+    }
+  }
+  let changed = false;
+  try { changed = await opbSyncPull(hass); } catch (e) {
+    opbSync.errors++; opbSync.lastError = String((e && e.message) || e);
+  }
+  if (changed) opbSyncRenderCards();
+  try { await opbSyncPush(hass); } catch (e) {
+    opbSync.errors++; opbSync.lastError = String((e && e.message) || e);
+  }
+  return true;
+}
+
+/* Bei JEDEM set hass aufrufen (billig): hass-Referenz aktuell halten,
+   Karten für Re-Renders registrieren, Init once + Retry-Cooldown. */
+function opbSyncMaybe(card, hass) {
+  if (!hass || !hass.connection
+      || typeof hass.connection.sendMessagePromise !== "function") return;
+  opbSync.hassRef = hass;
+  if (card && opbSync.cards.indexOf(card) < 0) {
+    if (opbSync.cards.length > 8) opbSync.cards.length = 0; // Deckel
+    opbSync.cards.push(card);
+  }
+  if (opbSync.installed || opbSync.initRunning) return;
+  if (opbSync.mode === "off" && Date.now() - opbSync.lastFail < 60000) return; // Cooldown
+  opbSync.initRunning = true;
+  opbSyncInit(hass).catch(() => {}).then(() => { opbSync.initRunning = false; });
+}
+
+window.__opbCacheSync = {
+  stats: function () {
+    return { mode: opbSync.mode, pulls: opbSync.pulls, pushes: opbSync.pushes,
+      errors: opbSync.errors, lastError: opbSync.lastError,
+      lastPull: opbSync.lastPull, lastPush: opbSync.lastPush, ns: OPB_SYNC_NS };
+  },
+  pullNow: function () { return opbSync.mode === "active" && opbSync.hassRef
+    ? opbSyncPull(opbSync.hassRef).then((c) => { if (c) opbSyncRenderCards(); return c; }) : false; },
+  pushNow: function () { return opbSync.mode === "active" && opbSync.hassRef
+    ? opbSyncPush(opbSync.hassRef) : false; },
+  _test: { mergeObj: opbSyncMergeObj, mergeHistory: opbSyncMergeHistory, ts: opbSyncTs,
+    state: opbSync, init: opbSyncInit, pull: opbSyncPull, push: opbSyncPush, schedulePush: opbSyncSchedulePush },
 }
 
 /* v6: STABILE Config-Signatur für den Render-Guard des Editors – Keys werden
@@ -1792,6 +2056,7 @@ function opbCacheLoad() {
 
 function opbCacheSave(cache) {
   try { localStorage.setItem(OPB_CACHE_KEY, JSON.stringify(cache)); } catch (e) {}
+  opbSyncSchedulePush(); // v6.8: Server-Push (entprellt; No-op ohne opb_cache)
 }
 
 function opbCacheDays(config) {
@@ -3358,6 +3623,7 @@ class OpenPlantbookWikiCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     opbInjectMaybe(this, hass); // v6.4: Care-Text-Injector für Flower-Cards
+    opbSyncMaybe(this, hass); // v6.8: Server-Cache-Sync (opb_cache)
     if (!this._built) this._build();
 
     // Bibliothek mit Live-Daten abgleichen (Entität existiert & ist neuer
@@ -4637,6 +4903,7 @@ class OpenPlantbookPlantCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     opbInjectMaybe(this, hass); // v6.4: Care-Text-Injector für Flower-Cards
+    opbSyncMaybe(this, hass); // v6.8: Server-Cache-Sync (opb_cache)
     if (!this._built) {
       this._build();
       // v6.3 (B3/D2): gesicherter Fetch – Fehler UND Timeout (404 → die
@@ -5632,9 +5899,11 @@ window.__opbTestHooks = {
   rlBlock: function (ms) { opbRLUntil = Date.now() + (ms || 90000); },
 };
 
-/* Diagnose-Marker (v6.7.1): In der Browser-Konsole `window.__openplantbookVersion`
-   prüfen – muss "6.7.1" sein. Steht dort undefined/6.7.0/6.6/6.5/6.4/6.3/6.2/6.1/6.0/5.2
-   (oder fehlt der Log "v6.7.1 geladen"), dann lädt HA noch ein ALTES Resource
-   bzw. der Browser-Cache liefert eines → Resource austauschen + Hardrefresh. */
+/* Diagnose-Marker (v6.8): In der Browser-Konsole `window.__openplantbookVersion`
+   prüfen – muss "6.8.0" sein. Steht dort undefined/6.7.x/6.6/6.5/6.4/6.3/6.2/6.1/6.0/5.2
+   (oder fehlt der Log "v6.8.0 geladen"), dann lädt HA noch ein ALTES Resource
+   bzw. der Browser-Cache liefert eines → Resource austauschen + Hardrefresh.
+   Server-Cache-Status: `window.__opbCacheSync.stats()` → mode "active" =
+   opb_cache-Integration greift (geräteübergreifender Cache). */
 window.__openplantbookVersion = OPB_VERSION;
-console.info("%c OpenPlantbook-Wiki-Cards v6.7.1 geladen ", "color:#4caf50;font-weight:bold");
+console.info("%c OpenPlantbook-Wiki-Cards v6.8.0 geladen ", "color:#4caf50;font-weight:bold");

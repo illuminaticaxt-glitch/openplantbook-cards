@@ -369,7 +369,9 @@ Diagnostics: `window.__openplantbookCareInjector.stats()` in the browser console
 
 ## 💾 Data, caching & privacy
 
-Everything lives in your browser's localStorage:
+### Browser storage (always)
+
+The card keeps a fast local mirror in the browser's localStorage:
 
 | Key | Content |
 |---|---|
@@ -377,9 +379,34 @@ Everything lives in your browser's localStorage:
 | `opb_wiki_lang` | Persisted runtime language selection (deleted by choosing "🌐 Auto" in the card dropdown) |
 | `opb_plantcard_state` | v6.2: roll state of the plant card PER card config (`opb_plantcard_state`, namespaced by config signature — two cards never overwrite each other) |
 
-No server, no API key, no telemetry. The only outbound calls are the standard
-Home Assistant ones: `openplantbook.search`/`get` via the integration and
-optionally `conversation/process` for translations through YOUR agent.
+### ☁️ Server cache (v6.8+, optional but recommended)
+
+The local mirror is per browser — browsers that wipe data on close (private
+mode, strict settings) lose everything, and a translation done on PC A never
+shows up on PC B. With the tiny companion integration **`opb_cache`** the cache
+also lives **on your HA server** (`.storage/opb_cache.json`) and is shared
+cross-device:
+
+- Pull on load + every 90 s: fresh translations/library/favorites/search
+  results appear everywhere automatically — **no button press, no repeated
+  LLM runs** (⟳ stays the only way to force a fresh AI translation).
+- Every local change pushes to the server (debounced; plus an immediate flush
+  when the tab is hidden/closed — important for wipe-on-close browsers).
+- Merge is entry-wise, newer timestamp wins (both directions); search history
+  merges as a union. Your existing browser data migrates to the server
+  automatically on first run.
+- **Install:** copy `integration/opb_cache/` from this repo into
+  `<config>/custom_components/opb_cache/`, restart HA, then
+  Settings → Devices & Services → Add Integration → **OpenPlantbook Cache**
+  (one click, no form). Or add `opb_cache:` to `configuration.yaml`.
+- Without the integration nothing changes (pure localStorage mode, no errors).
+- Diagnostics: console prints `Server-Cache aktiv` and
+  `window.__opbCacheSync.stats()` reports `mode`, pulls/pushes/errors.
+
+No API key, no telemetry, no third party. The only outbound calls are the
+standard Home Assistant ones: `openplantbook.search`/`get` via the integration,
+optionally `conversation/process` for translations through YOUR agent — and
+with `opb_cache` installed, the WebSocket cache API to YOUR server.
 
 Cache migration between versions is automatic and lossless (user data survives
 updates; cache key unchanged since v2 schema).
@@ -390,6 +417,8 @@ updates; cache key unchanged since v2 schema).
 
 | Problem | Fix |
 |---|---|
+| Translations/favorites differ between PCs or vanish after a browser restart | Install the `opb_cache` integration (see „Server cache“ above) — the card then syncs everything through your HA server. Status: `window.__opbCacheSync.stats()` → `mode: "active"` |
+| „🔌 Inject“ says Flower-Card-Pfad ✗ inaktiv | The care injector's states-proxy isn't active on this page — check the console (`[openplantbook-inject]` lines) and hard-refresh; v6.7.1+ re-installs it automatically on every hass update |
 | Card doesn't render / editor missing | Old resource still registered → remove old resource in dashboard settings, hard-refresh. Console must show the current version log |
 | `window.__openplantbookVersion` shows an old value | Browser cache or duplicate resource → swap resource + Strg+Shift+R |
 | Console warns *"bereits registriert"* | Two resources with the same card name — remove the old one |

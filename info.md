@@ -32,6 +32,14 @@ gets a 🎲 manual "random plant" button, API rate limits (HTTP 429) trigger a
 favorites + translations can be exported/imported as JSON across devices,
 and the new blue SVG icons follow the HA Material Design Icons family.
 
+**v6.8.0 highlights:** optional companion integration `opb_cache` (in this repo
+under `integration/opb_cache/`) moves the card cache to your HA server
+(`.storage/opb_cache.json`): translations, library, favorites and search
+results sync across all devices/browsers – no more repeated LLM runs after a
+browser restart, no lost favorites in wipe-on-close browsers. Pull on load +
+every 90 s, debounced push on every change, entry-wise timestamp merge. Without
+the integration the card behaves exactly as before (localStorage only).
+
 **v6.7.1 highlights:** the care injector now re-checks its installation on
 every hass update (self-healing `ensureInstalled`) – if the one-shot install
 at script load ever failed, the Flower-Cards stayed English for the whole

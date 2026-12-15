@@ -106,8 +106,8 @@ async function runTests() {
   const I = window.__openplantbookCareInjector;
   try {
     /* ── T0: Versionen ── */
-    ok("T00 wiki 6.7.1 + injector 1.2.x geladen", loadedWiki && loadedInject
-       && /^6\.7\.\d+$/.test(String(window.__openplantbookVersion || ""))
+    ok("T00 wiki 6.x + injector 1.2.x geladen", loadedWiki && loadedInject
+       && /^6\.\d+\.\d+$/.test(String(window.__openplantbookVersion || ""))
        && /^1\.2\.\d+$/.test(String((I || {}).version || "")),
        "wiki=" + window.__openplantbookVersion + " inj=" + (I || {}).version);
 

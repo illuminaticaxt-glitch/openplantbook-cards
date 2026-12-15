@@ -1,0 +1,13 @@
+{
+  "domain": "opb_cache",
+  "name": "OpenPlantbook Cache",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/illuminaticaxt-glitch/openplantbook-cards",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "requirements": [],
+  "single_config_entry": false,
+  "version": "1.0.0"
+}

@@ -1,6 +1,44 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0 → v6.4.0 → v6.5.0 → v6.6.0 → v6.7.0 → v6.7.1
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → … → v6.7.0 → v6.7.1 → v6.8.0
+
+## ✨ v6.8.0 (Server-Cache: geräteübergreifend, persistent, ohne Browser-Raum)
+
+### ☁️ Der Cache wohnt jetzt auf dem HA-Server (optional, empfohlen)
+- **Problem:** Übersetzungen, Bibliothek, Favoriten & Suchcache lagen nur im
+  Browser-localStorage – pro Gerät UND pro Origin, und Browser mit
+  „Beim Schließen löschen“ (z. B. Firefox-Privat-Modus/Strikteinstellung)
+  warfen bei jedem Session-Ende alles weg. PC A übersetzt → PC B sieht nichts.
+- **Neu: Mini-Integration `opb_cache`** (`integration/opb_cache/` im Repo):
+  kein Entities, kein Polling – nur eine WebSocket-Key/Value-API
+  (`opb_cache/ping|get|get_namespace|set|delete|merge_namespace|set_section`),
+  persistiert in `.storage/opb_cache.json` (atomar, ts-basierter Merge
+  serverseitig – neuerer Eintrag gewinnt).
+- **Installation:** Ordner nach `<config>/custom_components/opb_cache/`
+  kopieren → HA neu starten → Einstellungen → Geräte & Dienste →
+  Integration hinzufügen → „OpenPlantbook Cache“ (ein Klick, kein Formular).
+  Oder YAML: `opb_cache:` in der configuration.yaml.
+- **Karte ab v6.8:** Prüft bei jedem `hass`-Update per Ping. Ohne Integration:
+  exakt das bisherige Verhalten (nur localStorage, keine Fehler). Mit
+  Integration (`mode: "active"`, Diagnose `window.__opbCacheSync.stats()`):
+  1. **Pull** beim Start + alle 90 s → frische Übersetzungen/Bibliothek/
+     Favoriten eines anderen PCs erscheinen automatisch – ohne Buttondruck,
+     ohne erneuten LLM-Lauf (⟳ bleibt der einzige Weg, KI neu zu fragen).
+  2. **Push** jeder lokalen Änderung (1,5 s entprellt; auch Injector-Writes
+     über den setItem-Hook) + **Sofort-Flush** beim Tab-Wechsel/Schließen
+     (wichtig für Browser, die localStorage räumen).
+  3. **Migration:** Der vorhandene Browser-Bestand landet automatisch auf
+     dem Server.
+- **Merge-Regeln:** pro Eintrag neuerer `ts` gewinnt (library, favorites,
+  translations, names, searches, Tombstones); Suchverlauf = Union beider
+  Geräte; Konflikte auflösbar (neuerer Zeitstempel gewinnt in beide
+  Richtungen, getestet).
+- **Tests:** neuer Harness `tests/test-v68-sync.html` (22/22: Fake-Server mit
+  echtem Merge-Verhalten, Migration, Frisch-Browser-Pull, Konflikt in beide
+  Richtungen, Union-History, Tombstones, Debounce-Push, setItem-Hook,
+  Karten-E2E über `set hass`, visibilitychange-Flush). Bestehend grün:
+  v6.7-UI 44/44 · v6.7.1 25/25 · v6.5-UI 27/27 · Bibliothek 24/24 ·
+  Injector 32/32.
 
 ## ✨ v6.7.1 (Inject-Robustheit + Verifikation, Bibliotheks-Scroll-Fix)
 
