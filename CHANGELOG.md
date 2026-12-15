@@ -1,6 +1,38 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0 → v6.4.0 → v6.5.0
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0 → v6.4.0 → v6.5.0 → v6.6.0
+
+## ✨ v6.6.0 (Bibliothek-Auto-Wiederherstellung aus Server-Entitäten)
+
+### 🌱 Die Bibliothek ist auf neuem Browser/Gerät nicht mehr leer
+- **Ursache:** Bibliothek + Favoriten lagen ausschließlich im Browser-localStorage –
+  strikt pro Gerät UND pro Origin. Neuer Browser (oder anderer Rechner) = leere
+  Bibliothek, auch wenn der Server alle Pflanzen kennt. (v6.5 bot Export/Import
+  als manuelle Brücke.)
+- **Neu: `opbLibrarySeed()`** – die Karte füllt fehlende Bibliotheks-Einträge jetzt
+  automatisch aus den `openplantbook.*`-Arten-Entitäten AUF DEM HA-Server: Diese
+  Entitäten enthalten die vollständigen Pflanzendaten (5 Care-Texte, Messwerte,
+  Bild-URL, common_names), werden bei jedem Fetch erzeugt und existieren
+  browserunabhängig. Seeding läuft bei jedem `hass`-Update und beim Öffnen des
+  Bibliothek-Tabs.
+- **Anzeigename** = common_name der UI-Sprache, falls die Entität welche liefert
+  (z. B. „Aloe Vera“ bei `de`), sonst der botanische Name. **Zeitstempel** =
+  `last_updated` der Entität (konsistente Merge-Semantik über Geräte hinweg).
+- **Schutz:** Vorhandene Einträge werden NIE überschrieben (nur Lücken füllen;
+  die Pflege besteht Einträge bleibt Sache des Syncs). Umbenannte Einträge
+  behalten ihren Namen. Gelöschte Einträge erhalten einen **Tombstone**
+  (`library_removed`, Cap 300) und werden durch Seeding NICHT wiedererweckt –
+  bewusstes erneutes Öffnen (upsert) löscht den Tombstone.
+- **Geräteübergreifend:** Export trägt die Tombstones jetzt mit; Import merget
+  sie (neuerer ts gewinnt) – Löschungen erwachen auf anderen Browsern nicht mehr.
+- **Grenzen (ehrlich):** Arten-Entitäten existieren nur, solange der Cache der
+  Integration die Pflanze kennt (sie werden beim Ablaufen entfernt); Favoriten und
+  KI-Übersetzungen bleiben browser-lokal (keine serverseitige Referenz) – dafür
+  Export/Import.
+- **Tests:** Neuer Harness `tests/test-v66-library.html`: **24/24** (Fixture = echte
+  Server-Entitäts-Shape, Seed, Tombstones, Cap, Export/Import-Merge,
+  Karten-Integration). Alle übrigen Harnesse bleiben grün: v6.5 UI 27/27 ·
+  Injector 32/32 · v6.3-Standalone 200/200.
 
 ## ✨ v6.5.0 (Echter Refresh, 🎲 Zufalls-Knopf, Rate-Limit-Cooldown, Export/Import)
 

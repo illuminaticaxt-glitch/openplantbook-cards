@@ -12,6 +12,21 @@
  * Voraussetzung: Integration Olen/home-assistant-openplantbook
  * (Services openplantbook.search / openplantbook.get)
  *
+ * ── NEU in v6.6 ────────────────────────────────────────────────────────
+ * • AUTO-WIEDERHERSTELLUNG DER BIBLIOTHEK: Die openplantbook.*-Arten-
+ *   Entitäten liegen AUF DEM SERVER (HA) und enthalten die vollständigen
+ *   Pflanzendaten (Care-Texte, Messwerte, Bild-URL, common_names) –
+ *   unabhängig vom Browser. opbLibrarySeed() füllt damit fehlende
+ *   Bibliotheks-Einträge automatisch (bei jedem hass-Update + beim Öffnen
+ *   des Bibliothek-Tabs): Ein neuer Browser/ein neues Gerät ist nicht mehr
+ *   leer, sobald der Server Daten kennt. Schutz: vorhandene Einträge werden
+ *   NIE überschrieben; gelöschte Einträge tragen Tombstones
+ *   (library_removed) und erwachen durch Seeden nicht wieder – bewusstes
+ *   erneutes Öffnen (upsert) löscht den Tombstone; Export/Import trägt
+ *   Tombstones mit (Löschungen wirken damit geräteübergreifend).
+ * • FAVORITEN/ÜBERSETZUNGEN bleiben browser-lokal (sie haben keine
+ *   serverseitige Referenz) – dafür Export/Import (v6.5).
+ *
  * ── NEU in v6.5 ────────────────────────────────────────────────────────
  * • ECHTES REFRESH + FEEDBACK: Der ⟳-Knopf (Plant-Card UND Bibliothek) erzwingt
  *   jetzt `openplantbook.get(cache: false)` – bisher las er nur den 24-h-Cache
@@ -464,7 +479,7 @@
  * Übersetzungen werden erkannt und mit partial/missing markiert (s. o.).
  */
 
-const OPB_VERSION = "6.5.0"; // Diagnose-Marker (window.__openplantbookVersion)
+const OPB_VERSION = "6.6.0"; // Diagnose-Marker (window.__openplantbookVersion)
 const OPB_DOMAIN = "openplantbook";
 const OPB_SEARCH = "openplantbook.search_result";
 const OPB_CACHE_KEY = "opb_wiki_cache_v2";
@@ -698,7 +713,7 @@ const OPB_I18N = {
     },
     // ── NEU in v4 ──
     library: "Bibliothek",
-    libraryEmpty: "Die Bibliothek ist noch leer. Sobald du eine Pflanze öffnest (Suchergebnis, Detailansicht oder Pflanzkarte), legt sie sich hier als kompletter Datensatz ab – 🌱 samt Pflegehinweisen und Messwerten. 🪴",
+    libraryEmpty: "Die Bibliothek ist noch leer. Sobald du eine Pflanze öffnest (Suchergebnis, Detailansicht oder Pflanzkarte), legt sie sich hier als kompletter Datensatz ab – 🌱 samt Pflegehinweisen und Messwerten. Bereits auf dem Server vorhandene Pflanzen (OpenPlantbook-Entitäten) werden automatisch übernommen. 🪴",
     rename: "Umbenennen",
     renameHint: "Klick auf den Namen zum Umbenennen (Enter = speichern, Esc = verwerfen)",
     update: "Aktualisieren",
@@ -780,7 +795,7 @@ const OPB_I18N = {
     },
     // ── НОВОЕ в v4 ──
     library: "Библиотека",
-    libraryEmpty: "Библиотека пуста. Как только вы откроете растение (результат поиска, детали или карточка растения), оно сохранится здесь целиком – 🌱 вместе с уходом и показателями. 🪴",
+    libraryEmpty: "Библиотека пуста. Как только вы откроете растение (результат поиска, детали или карточка растения), оно сохранится здесь целиком – 🌱 вместе с уходом и показателями. Растения, уже присутствующие на сервере (сущности OpenPlantbook), переносятся автоматически. 🪴",
     rename: "Переименовать",
     renameHint: "Нажмите на название, чтобы переименовать (Enter = сохранить, Esc = отмена)",
     update: "Обновить",
@@ -862,7 +877,7 @@ const OPB_I18N = {
     },
     // ── v4 新增 ──
     library: "图书馆",
-    libraryEmpty: "图书馆还是空的。打开任意植物（搜索结果、详情或植物卡片）后，它就会作为完整数据保存在这里 – 🌱 包括养护提示和测量值。🪴",
+    libraryEmpty: "图书馆还是空的。打开任意植物（搜索结果、详情或植物卡片）后，它就会作为完整数据保存在这里 – 🌱 包括养护提示和测量值。服务器上已有的植物（OpenPlantbook 实体）会自动收录。🪴",
     rename: "重命名",
     renameHint: "点击名称可重命名（Enter = 保存，Esc = 取消）",
     update: "更新",
@@ -944,7 +959,7 @@ const OPB_I18N = {
     },
     // ── NEW in v4 ──
     library: "Library",
-    libraryEmpty: "The library is still empty. As soon as you open a plant (search result, detail view or plant card), it is saved here as a complete record – 🌱 including care tips and measurements. 🪴",
+    libraryEmpty: "The library is still empty. As soon as you open a plant (search result, detail view or plant card), it is saved here as a complete record – 🌱 including care tips and measurements. Plants already fetched on your server (OpenPlantbook entities) are picked up automatically. 🪴",
     rename: "Rename",
     renameHint: "Click the name to rename (Enter = save, Esc = discard)",
     update: "Update",
@@ -1027,7 +1042,7 @@ const OPB_I18N = {
     },
     // ── NOUVEAU en v4 ──
     library: "Bibliothèque",
-    libraryEmpty: "La bibliothèque est encore vide. Dès que vous ouvrez une plante (résultat de recherche, détail ou carte plante), elle est enregistrée ici comme fiche complète – 🌱 avec les soins et les mesures. 🪴",
+    libraryEmpty: "La bibliothèque est encore vide. Dès que vous ouvrez une plante (résultat de recherche, détail ou carte plante), elle est enregistrée ici comme fiche complète – 🌱 avec les soins et les mesures. Les plantes déjà présentes sur le serveur (entités OpenPlantbook) sont reprises automatiquement. 🪴",
     rename: "Renommer",
     renameHint: "Cliquez sur le nom pour renommer (Entrée = enregistrer, Échap = annuler)",
     update: "Mettre à jour",
@@ -1109,7 +1124,7 @@ const OPB_I18N = {
     },
     // ── NUEVO en v4 ──
     library: "Biblioteca",
-    libraryEmpty: "La biblioteca aún está vacía. En cuanto abras una planta (resultado de búsqueda, detalle o tarjeta), se guardará aquí como registro completo – 🌱 con cuidados y mediciones. 🪴",
+    libraryEmpty: "La biblioteca aún está vacía. En cuanto abras una planta (resultado de búsqueda, detalle o tarjeta), se guardará aquí como registro completo – 🌱 con cuidados y mediciones. Las plantas ya presentes en el servidor (entidades de OpenPlantbook) se incorporan automáticamente. 🪴",
     rename: "Renombrar",
     renameHint: "Haz clic en el nombre para renombrar (Enter = guardar, Esc = descartar)",
     update: "Actualizar",
@@ -1191,7 +1206,7 @@ const OPB_I18N = {
     },
     // ── NOVO no v4 ──
     library: "Biblioteca",
-    libraryEmpty: "A biblioteca ainda está vazia. Assim que você abrir uma planta (resultado da busca, detalhe ou cartão), ela será salva aqui como registro completo – 🌱 com cuidados e medições. 🪴",
+    libraryEmpty: "A biblioteca ainda está vazia. Assim que você abrir uma planta (resultado da busca, detalhe ou cartão), ela será salva aqui como registro completo – 🌱 com cuidados e medições. As plantas já presentes no servidor (entidades do OpenPlantbook) são incorporadas automaticamente. 🪴",
     rename: "Renomear",
     renameHint: "Clique no nome para renomear (Enter = salvar, Esc = descartar)",
     update: "Atualizar",
@@ -1389,6 +1404,10 @@ function opbMigrate(cache) {
       if (typeof e.renamed !== "boolean") e.renamed = !!e.renamed;
     });
   }
+  // v6.6: Tombstone-Sektion (Auto-Seed-Guard) absichern
+  if (!cache.library_removed || typeof cache.library_removed !== "object") {
+    cache.library_removed = {};
+  }
   // History: nur Suchbegriffe behalten (v3 hatte auch Pflanzen-Einträge)
   if (Array.isArray(cache.history)) {
     cache.history = cache.history.filter(
@@ -1575,6 +1594,9 @@ function opbLibraryUpsert(hass, pid, opts) {
   opts = opts || {};
   const cache = opbCacheLoad();
   cache.library = cache.library || {};
+  // v6.6: bewusstes Öffnen (Klick/Suche/Helper) = gewollter Wiedergefund →
+  // Tombstone lösen, damit Seed/Sync den Eintrag nicht weiter blockiert
+  if (cache.library_removed && cache.library_removed[pid]) delete cache.library_removed[pid];
   let e = cache.library[pid];
   const st = hass.states[opbEntityId(pid)];
   const a = (st && st.attributes) || null;
@@ -1615,13 +1637,77 @@ function opbLibraryUpsert(hass, pid, opts) {
   opbCacheSave(cache);
 }
 
-/* Library-Sync beim hass-Update: wenn die Entität existiert und neuer ist als
-   der Snapshot (live_ts), werden Care/Messwerte/Bild/botanischer Name
-   nachgezogen – Anzeigename (falls umbenannt) und common_names bleiben. */
+/* ═══ v6.6: AUTO-WIEDERHERSTELLUNG DER BIBLIOTHEK AUS SERVER-ENTITÄTEN ═══
+ * Bibliothek/Favoriten liegen im Browser-localStorage – pro Gerät UND pro
+ * Origin. Die openplantbook.*-Arten-Entitäten liegen dagegen AUF DEM SERVER
+ * (HA) und enthalten die vollständigen Pflanzendaten (Care-Texte, Messwerte,
+ * Bild-URL, common_names) – unabhängig vom Browser. Diese Funktion seet
+ * daraus die lokale Bibliothek: fehlende Einträge werden automatisch angelegt
+ * (bei jedem hass-Update der Wiki-Karte + beim Öffnen des Bibliothek-Tabs).
+ * Schutzebenen:
+ *  • Vorhandene Einträge werden NIE überschrieben (nur Lücken füllen; die
+ *    Pflege bestehender Einträge übernimmt der Sync direkt danach).
+ *  • Nutzer-gelöschte Einträge tragen einen Tombstone (library_removed)
+ *    und werden durch Seeden NICHT wiedererweckt; bewusstes erneutes
+ *    Öffnen (upsert) löscht den Tombstone.
+ */
+function opbLibrarySeed(hass, cache) {
+  if (!hass || !hass.states) return false;
+  const own = !cache;
+  if (own) cache = opbCacheLoad();
+  if (!cache.library || typeof cache.library !== "object") cache.library = {};
+  const removed = (cache.library_removed && typeof cache.library_removed === "object")
+    ? cache.library_removed : (cache.library_removed = {});
+  let lang = "auto";
+  try { lang = String(opbEffectiveLang(hass) || "auto").toLowerCase(); } catch (e) { /* auto */ }
+  let changed = false;
+  Object.keys(hass.states).forEach((eid) => {
+    if (eid.indexOf(OPB_DOMAIN + ".") !== 0) return;
+    if (eid === OPB_DOMAIN + ".search_result") return; // Such-Cache, keine Art
+    const st = hass.states[eid];
+    const a = st && st.attributes;
+    const pid = a && typeof a.pid === "string" ? a.pid.trim() : "";
+    if (!pid) return;                  // keine Arten-Entität (kein pid-Attribut)
+    if (cache.library[pid]) return;    // vorhanden → Sync hält ihn aktuell
+    if (removed[pid]) return;          // Nutzer hat ihn bewusst gelöscht
+    const snap = opbSnapshotFromAttrs(a);
+    const cnAll = Array.isArray(a.common_names) ? a.common_names : [];
+    const cnStrings = [];
+    cnAll.forEach((n) => {
+      const s = (n && typeof n === "object") ? String(n.name || "").trim() : String(n || "").trim();
+      if (!s) return;
+      const k = s.toLowerCase();
+      if (!cnStrings.some((x) => x.toLowerCase() === k)) cnStrings.push(s);
+    });
+    const cnMatch = cnAll.filter((n) => n && typeof n === "object"
+      && String(n.language_code || "").toLowerCase().split("-")[0] === lang)[0];
+    const bot = String(a.display_pid || a.name || pid).trim() || pid;
+    cache.library[pid] = {
+      ts: Date.parse(st.last_updated || "") || Date.now(),
+      botanical: bot,
+      display: (cnMatch && String(cnMatch.name || "").trim()) || bot,
+      renamed: false,
+      image: a.image_url || null,
+      care: snap.care, metrics: snap.metrics,
+      common_names: cnStrings.slice(-12), // Cap wie bei opbStoreTranslation
+      partial: Object.keys(snap.care).length === 0,
+      live_ts: st.last_updated || null,
+    };
+    changed = true;
+  });
+  if (changed) opbCacheSave(cache);
+  return changed;
+}
+
+/* Library-Sync beim hass-Update: erst Seed aus den Server-Entitäten (v6.6:
+   Lücken auf jedem Gerät füllen), dann bestehende Einträge mit Live-Daten
+   abgleichen – wenn die Entität existiert und neuer ist als der Snapshot
+   (live_ts), werden Care/Messwerte/Bild/botanischer Name nachgezogen;
+   Anzeigename (falls umbenannt) und common_names bleiben. */
 function opbLibrarySync(hass) {
   const cache = opbCacheLoad();
-  if (!cache.library) return false;
-  let changed = false;
+  if (!cache.library || typeof cache.library !== "object") cache.library = {};
+  let changed = opbLibrarySeed(hass, cache);
   Object.keys(cache.library).forEach((pid) => {
     const e = cache.library[pid];
     const st = hass.states[opbEntityId(pid)];
@@ -1660,11 +1746,22 @@ function opbLibraryRename(pid, newName) {
   opbCacheSave(cache);
 }
 
-/* Entfernen aus der Bibliothek; der Favorit wird dann auch dort entfernt */
+/* Entfernen aus der Bibliothek; der Favorit wird dann auch dort entfernt.
+   v6.6: Tombstone (library_removed) – das Auto-Seed aus den Server-Entitäten
+   weckt einen bewusst gelöschten Eintrag NICHT wieder; bewusstes erneutes
+   Öffnen (upsert) löscht den Tombstone. Cap: die 300 newest Marker. */
 function opbLibraryRemove(pid) {
   const cache = opbCacheLoad();
   if (cache.library) delete cache.library[pid];
   if (cache.favorites) delete cache.favorites[pid];
+  const removed = (cache.library_removed && typeof cache.library_removed === "object")
+    ? cache.library_removed : (cache.library_removed = {});
+  removed[pid] = Date.now();
+  const keys = Object.keys(removed);
+  if (keys.length > 300) {
+    keys.sort((x, y) => (removed[x] || 0) - (removed[y] || 0));
+    keys.slice(0, keys.length - 300).forEach((k) => { delete removed[k]; });
+  }
   opbCacheSave(cache);
 }
 
@@ -1675,7 +1772,7 @@ function opbLibraryRemove(pid) {
  * umbenannte Bibliothekseinträge behalten ihren Anzeigename (Nutzer-Namensgebung
  * ist heilig); Favoriten = Vereinigung (bestehender gewinnt). Verlauf und
  * Such-Cache sind Gerätelokal und werden NICHT exportiert. */
-function opbExportLibrary(hass, card) {
+function opbExportLibrary(hass, card) { // card nur für Komfort/Zukunft – Payload kommt allein aus dem Cache
   const cache = opbCacheLoad();
   const payload = {
     kind: "openplantbook-cards-export",
@@ -1685,6 +1782,7 @@ function opbExportLibrary(hass, card) {
     favorites: cache.favorites || {},
     translations: cache.translations || {},
     names: cache.names || {},
+    library_removed: cache.library_removed || {}, // v6.6: Lösch-Marker mitnehmen
   };
   try {
     const blob = new Blob([JSON.stringify(payload, null, 1)], { type: "application/json" });
@@ -1762,6 +1860,15 @@ function opbMergeImport(payload) {
     ? cache.favorites : (cache.favorites = {});
   Object.keys(payload.favorites || {}).forEach((pid) => {
     if (!favs[pid] && payload.favorites[pid]) { favs[pid] = payload.favorites[pid]; merged++; }
+  });
+  // v6.6: Tombstones (library_removed): Vereinigung, neuerer ts gewinnt –
+  // Löschungen wirken damit auch geräteübergreifend (kein Wiedererwachen
+  // durch Auto-Seed auf anderen Browsern/Geräten)
+  const rem = (cache.library_removed && typeof cache.library_removed === "object")
+    ? cache.library_removed : (cache.library_removed = {});
+  Object.keys(payload.library_removed || {}).forEach((pid) => {
+    const rts = (payload.library_removed || {})[pid] || 0;
+    if (!rem[pid] || rts > (rem[pid] || 0)) { rem[pid] = rts; merged++; }
   });
   // Übersetzungen + Volkssnamen: pro Key neuerer ts gewinnt
   ["translations", "names"].forEach((sec) => {
@@ -3015,6 +3122,9 @@ class OpenPlantbookWikiCard extends HTMLElement {
     const libTab = this.shadowRoot.querySelector(".opb-favtab.lib");
     libTab.title = t.library + " — " + t.libLangsHint;
     libTab.onclick = () => {
+      // v6.6: Beim Wechsel IN die Bibliothek einmal aus den Server-Entitäten
+      // nachsehen (falls der letzte hass-Push die Entitäten noch nicht kannte)
+      if (this._view !== "library" && this._hass) opbLibrarySeed(this._hass);
       this._view = this._view === "library" ? "search" : "library";
       this._selected = null;
       this._render();
@@ -4980,15 +5090,22 @@ window.customCards.push(
   Nebenwirkungen, keine Datenwege: reine Durchgriffe auf interne Funktionen) ── */
 window.__opbTestHooks = {
   mergeImport: opbMergeImport,
+  exportLib: opbExportLibrary,
+  seed: opbLibrarySeed,
+  sync: opbLibrarySync,
+  remove: opbLibraryRemove,
+  upsert: opbLibraryUpsert,
+  cacheLoad: opbCacheLoad,
+  cacheSave: opbCacheSave,
   rlActive: opbRLActive,
   rlUntil: function () { return opbRLUntil; },
   rlIsRateErr: opbRLIsRateErr,
   rlBlock: function (ms) { opbRLUntil = Date.now() + (ms || 90000); },
 };
 
-/* Diagnose-Marker (v6.5): In der Browser-Konsole `window.__openplantbookVersion`
-   prüfen – muss "6.5.0" sein. Steht dort undefined/6.4/6.3/6.2/6.1/6.0/5.2 (oder
-   fehlt der Log "v6.5.0 geladen"), dann lädt HA noch ein ALTES Resource bzw.
-   der Browser-Cache liefert eines → Resource austauschen + Hardrefresh. */
+/* Diagnose-Marker (v6.6): In der Browser-Konsole `window.__openplantbookVersion`
+   prüfen – muss "6.6.0" sein. Steht dort undefined/6.5/6.4/6.3/6.2/6.1/6.0/5.2
+   (oder fehlt der Log "v6.6.0 geladen"), dann lädt HA noch ein ALTES Resource
+   bzw. der Browser-Cache liefert eines → Resource austauschen + Hardrefresh. */
 window.__openplantbookVersion = OPB_VERSION;
-console.info("%c OpenPlantbook-Wiki-Cards v6.5.0 geladen ", "color:#4caf50;font-weight:bold");
+console.info("%c OpenPlantbook-Wiki-Cards v6.6.0 geladen ", "color:#4caf50;font-weight:bold");

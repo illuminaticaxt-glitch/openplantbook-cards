@@ -32,6 +32,13 @@ gets a 🎲 manual "random plant" button, API rate limits (HTTP 429) trigger a
 favorites + translations can be exported/imported as JSON across devices,
 and the new blue SVG icons follow the HA Material Design Icons family.
 
+**v6.6 highlight:** the library now auto-restores from the server-side
+`openplantbook.*` entities – a new browser/device is no longer empty as long as
+your server knows the plants (care texts, measurements, image and common names
+are included). Deleted entries carry tombstones so seeding never revives them,
+and export/import carries those too. Favorites and AI translations stay
+browser-local (use Export/Import for a full move).
+
 Requires the integration
 [Olen/home-assistant-openplantbook](https://github.com/Olen/home-assistant-openplantbook).
 

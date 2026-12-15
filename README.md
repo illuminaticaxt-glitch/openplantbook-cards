@@ -91,6 +91,16 @@ cache and optionally AI.
   recovers after ~1 min) the card blocks API calls for 90 s and shows a
   subtle blue hint instead of an error wave; the search retries automatically
   when the cooldown expires.
+- 🌱 **Automatic library restore (v6.6)**: the library used to be browser-local
+  (localStorage) — empty on every new browser/device. Now the card fills
+  missing library entries automatically from the `openplantbook.*` species
+  entities **on your HA server** (they carry the full plant data: care texts,
+  measurements, image URL, common names). Runs on every hass update and when
+  opening the library tab. Existing entries are never overwritten; deleted
+  entries carry a tombstone (`library_removed`) so seeding never revives them
+  (deliberately reopening clears it; export/import carries tombstones).
+  Favorites and AI translations stay browser-local (they have no server-side
+  anchor) — use Export/Import for those.
 
 ### 2. `custom:openplantbook-plant-card` — Plant card
 - Image + title, click opens a modal with description and care tips
@@ -351,19 +361,22 @@ updates; cache key unchanged since v2 schema).
 | Search finds nothing | Verify the integration (entity `openplantbook.search_result` exists, integration configured) |
 | Card says "Could not load plant data" (v6.3 error + retry) | The species/pid is invalid — the API 404s and the integration returns `{}` without error. Use the pid EXACTLY as in the search results (e.g. `diphylleia grayi`, not just the genus name `diphylleia`), then press ⟳/Retry. The 15 s watchdog turns a silent hang into this visible error |
 | Search hint "needs at least 3 characters" (v6.3) | The API rejects aliases shorter than 3 characters (HTTP 400). The card no longer sends them — local library results are shown instead |
+| Library empty on a new browser/device (fixed in v6.6) | The library is per-browser (localStorage). Since v6.6 the card auto-restores entries from the server-side `openplantbook.*` entities — but only while those exist (they are created on fetch and removed when the integration's ~24-h cache expires). Favorites/AI translations are not restored — use the library's Export (⬇)/Import (⬆) for a full move |
 
 ---
 
 ## 🧪 Development & testing
 
 The card is dependency-free vanilla JS (custom elements, shadow DOM, no Lit,
-no build). The repo ships three test harnesses:
+no build). The repo ships four test harnesses:
 
 ```
 tests/test-v6-standalone.html   frozen v6.3.0 snapshot + full suite — 200/200 OK
 tests/test-care-injector.html   care-text injector — 32/32
 tests/test-v65-ui.html          v6.5 UI (icons, real refresh, random button,
                                 rate-limit cooldown, export/import) — 27/27
+tests/test-v66-library.html     v6.6 auto library restore (entity seeding,
+                                tombstones, export/import merge) — 24/24
 ```
 
 Open them in any browser (headless Edge with `--virtual-time-budget` works

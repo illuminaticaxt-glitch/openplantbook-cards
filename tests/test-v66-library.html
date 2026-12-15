@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Cards v6.6 – Bibliotheks-Auto-Seed-Test-Harness</title>
+</head>
+<body>
+<h2>OpenPlantbook Cards v6.6 – Bibliothek-Auto-Wiederherstellung aus Server-Entitäten</h2>
+<pre id="results">läuft…</pre>
+
+<script>
+/* Fake-Storage, falls localStorage blockiert ist */
+(function () {
+  try { localStorage.setItem("__p", "1"); localStorage.removeItem("__p"); }
+  catch (e) {
+    const mem = {};
+    Object.defineProperty(window, "localStorage", { value: {
+      getItem: (k) => (k in mem ? mem[k] : null),
+      setItem: (k, v) => { mem[k] = String(v); },
+      removeItem: (k) => { delete mem[k]; },
+      clear: () => { Object.keys(mem).forEach((k) => delete mem[k]); },
+    }, configurable: true });
+  }
+})();
+
+/* ── Fixture: Echte Server-Entität (Original-Shape von 192.168.178.11) ── */
+const ENTITY_ALOE = {
+  entity_id: "openplantbook.aloe_vera",
+  state: "Aloe vera",
+  last_updated: "2026-12-15T03:22:57.695145+00:00",
+  attributes: {
+    pid: "aloe vera", display_pid: "Aloe vera", alias: "aloe vera",
+    category: "Liliaceae, Aloe",
+    max_light_mmol: 6400, min_light_mmol: 3200, max_light_lux: 70000, min_light_lux: 3000,
+    max_temp: 35, min_temp: 8, min_temp_survival: null,
+    max_env_humid: 80, min_env_humid: 15, max_soil_moist: 50, min_soil_moist: 7,
+    max_soil_ec: 1000, min_soil_ec: 300,
+    origin: "Africa", image_url: "/local/images/plants/aloe vera.jpg",
+    common_names: [
+      { name: "Aloé Véra", language_code: "fr" },
+      { name: "Aloe Vera", language_code: "de" },
+      { name: "Aloe Vera", language_code: "es" },
+    ],
+    sunlight: "Avoid bright direct sunlight, especially at noon in the summer months.",
+    fertilization: "Apply liquid fertilizers from April to May and September to November.",
+    soil: "Peat with coarse sand soil",
+    pruning: "Remove dead and rotten parts timely.",
+    watering: "Needs lots of water in April to May; reduce in summer and winter.",
+    timestamp: "2026-12-15T03:22:57.620631",
+    _fetched_includes: ["care"],
+  },
+};
+const ENTITY_FUCHSIA = {
+  entity_id: "openplantbook.fuchsia_triphylla",
+  state: "Fuchsia triphylla",
+  last_updated: "2026-12-14T18:00:00+00:00",
+  attributes: {
+    pid: "fuchsia triphylla", display_pid: "Fuchsia triphylla", alias: "fuchsia triphylla",
+    category: "Onagraceae",
+    common_names: [],
+    sunlight: "Likes moderate sunlight; use half-shade in summer for better care.",
+    fertilization: "Dilute fertilizers as directed; apply 1-2 times monthly in spring and autumn.",
+    soil: "Soil enriched with specific nutrients",
+    pruning: "Timely remove withered flowers, old, diseased, and dead leaves.",
+    watering: "Soil should be watered when its surface becomes dry.",
+  },
+};
+/* search_result: Attributes = {pid: display_pid}-Map, KEIN .pid-Attribut */
+const ENTITY_SEARCH = {
+  entity_id: "openplantbook.search_result",
+  state: 2,
+  last_updated: "2026-12-15T03:00:00+00:00",
+  attributes: { "aloe vera": "Aloe vera", "fuchsia triphylla": "Fuchsia triphylla" },
+};
+
+function mkHass(states) {
+  return {
+    states: states || {},
+    language: "de",
+    callService: function () { return Promise.resolve({}); },
+    callWS: function () { return Promise.resolve({}); },
+  };
+}
+function resetCache() {
+  localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+    library: {}, favorites: {}, translations: {}, names: {}, history: [],
+  }));
+}
+function getCache() { return JSON.parse(localStorage.getItem("opb_wiki_cache_v2") || "{}"); }
+
+let loaded = false;
+const s = document.createElement("script");
+s.src = "../openplantbook-wiki-card.js";
+s.onload = function () { loaded = true; setTimeout(runTests, 80); };
+s.onerror = function () { document.getElementById("results").textContent = "wiki-card nicht geladen"; };
+document.head.appendChild(s);
+
+async function runTests() {
+  const R = [];
+  const ok = (name, cond, info) => R.push({ name: name, pass: !!cond, info: info || "" });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const H = window.__opbTestHooks || {};
+  try {
+    ok("T00 wiki-card geladen", loaded);
+    ok("T01 Version-Marker 6.6.x", /^6\.6\.\d+$/.test(String(window.__openplantbookVersion || "")),
+       "got: " + window.__openplantbookVersion);
+    ok("T01b Test-Hooks (seed/sync/remove/upsert/exportLib)",
+       ["seed", "sync", "remove", "upsert", "exportLib", "mergeImport", "cacheLoad"].every((k) => typeof H[k] === "function"));
+
+    /* ── Seed aus Entitäten ── */
+    resetCache();
+    const hass1 = mkHass({
+      "openplantbook.search_result": ENTITY_SEARCH,
+      "openplantbook.aloe_vera": ENTITY_ALOE,
+      "openplantbook.fuchsia_triphylla": ENTITY_FUCHSIA,
+      "sensor.draussen": { entity_id: "sensor.draussen", state: "5", attributes: {} },
+    });
+    const seeded = H.seed(hass1);
+    let c = getCache();
+    ok("T02 Seed legt Einträge an (aloe vera + fuchsia)",
+       seeded === true && !!c.library["aloe vera"] && !!c.library["fuchsia triphylla"]);
+    const ae = c.library["aloe vera"] || {};
+    ok("T03 Care-Vollständig aus Entität",
+       !!ae.care && !!ae.care.watering && !!ae.care.sunlight && !!ae.care.soil
+       && !!ae.care.pruning && !!ae.care.fertilization && ae.partial === false);
+    ok("T04 Messwerte + Bild übernommen",
+       ae.metrics && ae.metrics.max_light_lux === 70000 && ae.metrics.min_temp === 8
+       && ae.image === "/local/images/plants/aloe vera.jpg");
+    ok("T05 Anzeigename = common_name der UI-Sprache (de)", ae.display === "Aloe Vera", String(ae.display));
+    ok("T06 common_names als Strings (Suche!)",
+       Array.isArray(ae.common_names) && ae.common_names.indexOf("Aloe Vera") >= 0
+       && ae.common_names.every((x) => typeof x === "string"));
+    const fe = c.library["fuchsia triphylla"] || {};
+    ok("T07 Ohne common_names → display = botanisch", fe.display === "Fuchsia triphylla", String(fe.display));
+    ok("T08 search_result ignoriert (genau 2 Einträge)", Object.keys(c.library).length === 2,
+       Object.keys(c.library).join(","));
+    ok("T09 ts = last_updated der Entität", ae.ts === Date.parse("2026-12-15T03:22:57.695145+00:00"),
+       String(ae.ts));
+
+    /* ── Vorhandene Einträge werden nie überschrieben ── */
+    const before = JSON.stringify(c.library["aloe vera"]);
+    H.seed(hass1);
+    ok("T10 Zweiter Seed = No-op (nichts zu tun)", H.seed(hass1) === false);
+    c = getCache();
+    ok("T11 Vorhandener Eintrag unverändert", JSON.stringify(c.library["aloe vera"]) === before);
+
+    /* ── Umbenannter Eintrag überlebt ── */
+    c = getCache();
+    c.library["fuchsia triphylla"].renamed = true;
+    c.library["fuchsia triphylla"].display = "Meine Fuchsia";
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify(c));
+    H.seed(hass1);
+    c = getCache();
+    ok("T12 Umbenannter Eintrag behält display/renamed",
+       c.library["fuchsia triphylla"].display === "Meine Fuchsia"
+       && c.library["fuchsia triphylla"].renamed === true);
+
+    /* ── Tombstones: Löschen bleibt gelöscht ── */
+    H.remove("aloe vera");
+    c = getCache();
+    ok("T13 Remove: Eintrag + Tombstone vorhanden",
+       !c.library["aloe vera"] && !!c.library_removed && !!c.library_removed["aloe vera"]);
+    ok("T14 Seed weckt gelöschten Eintrag NICHT", H.seed(hass1) === false
+       && !getCache().library["aloe vera"]);
+    H.upsert(hass1, "aloe vera", {});
+    c = getCache();
+    ok("T15 Upsert löscht Tombstone", !c.library_removed["aloe vera"]);
+    ok("T16 Upsert füllt Eintrag mit Live-Daten",
+       !!c.library["aloe vera"] && !!c.library["aloe vera"].care.watering);
+
+    /* ── Tombstone-Cap (300) ── */
+    for (let i = 0; i < 320; i++) H.remove("pflanze " + i);
+    c = getCache();
+    ok("T17 Tombstone-Cap ≤ 300", Object.keys(c.library_removed).length <= 300,
+       "keys: " + Object.keys(c.library_removed).length);
+
+    /* ── Export enthält library_removed ── */
+    resetCache();
+    H.seed(hass1);
+    H.remove("aloe vera");
+    let payloadText = null;
+    const origCreate = URL.createObjectURL;
+    const origAnchorClick = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = function (blob) { blob.text().then((t) => { payloadText = t; }); return "blob:test"; };
+    HTMLAnchorElement.prototype.click = function () {};
+    H.exportLib(hass1, {});
+    await wait(120);
+    URL.createObjectURL = origCreate;
+    HTMLAnchorElement.prototype.click = origAnchorClick;
+    let parsed = null;
+    try { parsed = JSON.parse(payloadText || ""); } catch (e) {}
+    ok("T18 Export-Payload mit library_removed",
+       !!parsed && parsed.kind === "openplantbook-cards-export"
+       && !!parsed.library["fuchsia triphylla"]
+       && !!parsed.library_removed && !!parsed.library_removed["aloe vera"]);
+
+    /* ── Import merger Tombstones (neuerer ts gewinnt) ── */
+    resetCache();
+    const oldTs = Date.now() - 100000;
+    const newTs = Date.now() + 100000;
+    H.mergeImport({
+      kind: "openplantbook-cards-export",
+      library: {}, favorites: {}, translations: {}, names: {},
+      library_removed: { "geloescht alt": oldTs },
+    });
+    H.mergeImport({
+      kind: "openplantbook-cards-export",
+      library: {}, favorites: {}, translations: {}, names: {},
+      library_removed: { "geloescht alt": newTs, "geloescht neu": newTs },
+    });
+    c = getCache();
+    ok("T19 Import-Merge Tombstones (neuer gewinnt, Vereinigung)",
+       c.library_removed["geloescht alt"] === newTs && !!c.library_removed["geloescht neu"]);
+
+    /* ── Integration: Wiki-Karte seedit beim hass-Setzen selbst ── */
+    resetCache();
+    const hass2 = mkHass({
+      "openplantbook.search_result": ENTITY_SEARCH,
+      "openplantbook.aloe_vera": ENTITY_ALOE,
+      "openplantbook.fuchsia_triphylla": ENTITY_FUCHSIA,
+    });
+    const card = document.createElement("openplantbook-wiki-card");
+    card.setConfig({ type: "custom:openplantbook-wiki-card", inject_translations: false, language: "de" });
+    document.body.appendChild(card);
+    card.hass = hass2;
+    await wait(150);
+    c = getCache();
+    ok("T20 Wiki-Karte seedit automatisch (set hass)",
+       !!c.library["aloe vera"] && !!c.library["fuchsia triphylla"]);
+    const libTab = card.shadowRoot.querySelector(".opb-favtab.lib");
+    if (libTab) { libTab.click(); await wait(120); }
+    const wr = card.shadowRoot;
+    const head = wr.querySelector(".opb-history-head");
+    const empty = wr.querySelector(".opb-loading");
+    ok("T21 Bibliothek-Tab zeigt Einträge (kein Leer-Text)",
+       !!head && /\(2\)/.test(head.textContent) && !empty,
+       head ? head.textContent.slice(0, 60) : "kein Head");
+    card.remove();
+
+    /* ── Sync nach Seed: hält Einträge aktuell (live_ts-Marker) ── */
+    resetCache();
+    H.seed(hass1);
+    const changed = H.sync(hass1);
+    c = getCache();
+    ok("T22 Sync = stabil nach Seed (kein Endlos-Ändern)",
+       changed === false && !!c.library["aloe vera"] && !!c.library["aloe vera"].live_ts,
+       "changed: " + changed);
+  } catch (e) {
+    R.push({ name: "EXCEPTION", pass: false, info: (e && e.stack) || String(e) });
+  }
+  const passed = R.filter((r) => r.pass).length;
+  document.getElementById("results").textContent = passed + "/" + R.length + " Tests bestanden\n"
+    + R.map((r) => (r.pass ? "✓ " : "✗ ") + r.name + (r.info ? " — " + r.info : "")).join("\n");
+  window.__testResults = R;
+}
+</script>
+</body>
+</html>
