@@ -32,6 +32,14 @@ gets a 🎲 manual "random plant" button, API rate limits (HTTP 429) trigger a
 favorites + translations can be exported/imported as JSON across devices,
 and the new blue SVG icons follow the HA Material Design Icons family.
 
+**v6.7.1 highlights:** the care injector now re-checks its installation on
+every hass update (self-healing `ensureInstalled`) – if the one-shot install
+at script load ever failed, the Flower-Cards stayed English for the whole
+session; after every 🔌 inject the card verifies the read path and reports
+"🌼 Flower-Card path ✓ active" (or ✗ with console details). The library /
+favorites / history lists keep their scroll position instead of snapping
+back to the top on frequent HA state updates.
+
 **v6.7 highlights:** the ⟳ "translate again" button is now ALWAYS visible
 (rectangular frame like the plant-card buttons, blue arrow SVG – it used to
 appear only after a cache-origin translation, which felt like a dead first

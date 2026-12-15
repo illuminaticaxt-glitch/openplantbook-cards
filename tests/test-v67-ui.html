@@ -121,7 +121,7 @@ async function runTests() {
        && loadedInject && !window.__injectLoadError);
     ok("T01 Version-Marker wiki 6.7.x", /^6\.7\.\d+$/.test(String(window.__openplantbookVersion || "")),
        "got: " + window.__openplantbookVersion);
-    ok("T02 Version-Marker injector 1.1.x", /^1\.1\.\d+$/.test(String((window.__openplantbookCareInjector || {}).version || "")),
+    ok("T02 Version-Marker injector 1.x", /^1\.\d+\.\d+$/.test(String((window.__openplantbookCareInjector || {}).version || "")),
        "got: " + (window.__openplantbookCareInjector || {}).version);
     ok("T03 injector refreshNow vorhanden", typeof (window.__openplantbookCareInjector || {}).refreshNow === "function");
 

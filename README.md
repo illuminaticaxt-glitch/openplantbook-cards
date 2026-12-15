@@ -47,6 +47,14 @@ cache and optionally AI.
 - ⏱ **Translation watchdog (v6.7):** a hanging agent can no longer leave the
   ⏳ state forever — after 120 s a visible timeout error appears and retrying
   stays possible (⟳ is always there)
+- 📜 **Scroll-stable lists (v6.7.1):** the library/favorites/history/search
+  list keeps its scroll position — re-renders triggered by frequent HA state
+  changes no longer snap the list back to the top (identical content is not
+  rebuilt at all; real changes restore the scroll offset)
+- 🩺 **Inject verification (v6.7.1):** after every 🔌 inject the card reads the
+  path back (`hass.states` → `care_*` of the plant entity — exactly how Olen's
+  Flower-Cards get their texts) and reports „🌼 Flower-Card-Pfad ✓ aktiv“ or
+  „⚠ … ✗ inaktiv“ (details in the browser console, F12)
 - 🤖 **AI translation** of care texts + `common_names` (vernacular names) via
   your Home Assistant conversation agent (Ollama, OpenAI, etc. — anything that
   answers `conversation/process`):
@@ -176,6 +184,11 @@ fork of Olen's integration or card, no backend changes:
   the translation — which is exactly how Olen's Flower Card family reads it.
 - **Live language:** follows the wiki card's language choice (incl. runtime
   dropdown) without reload; `uninstall()` undoes everything.
+- **Self-healing install (v1.2):** the wiki card re-checks `ensureInstalled()`
+  on EVERY hass update — if the one-shot install at script load ever failed
+  (or the frontend swapped the hass object), the proxy is re-installed
+  automatically instead of staying dead for the whole session.
+  `stats()` reports `proxyActive` / `installError` for diagnosis.
 - **🔌 Explicit inject button (v1.1, with wiki card v6.7):** the wiki card's
   detail view + modal get a "🔌 Inject" button — it translates the opened
   plant's care texts (cache → AI), writes them to the shared cache and calls

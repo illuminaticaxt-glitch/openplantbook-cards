@@ -1,6 +1,18 @@
 /* ═══════════════════════════════════════════════════════════════════════════
- * OpenPlantbook Care-Text-Injector – v1.1.0
+ * OpenPlantbook Care-Text-Injector – v1.2.0
  * ═══════════════════════════════════════════════════════════════════════════
+ * ── NEU in v1.2 ──────────────────────────────────────────────────────────
+ * • ROBUSTHEIT (Wiki-Karte v6.7.1 ruft sie bei JEDEM hass-Update auf):
+ *   – ensureInstalled(hass, opts): installiert (erneut), falls der Proxy
+ *     fehlt – z. B. weil die Erstinstallation fehlschlug, das Frontend das
+ *     hass-Objekt austauschte oder die Injector-Datei später kam. Bisher
+ *     gab es nur EINEN Installationsversuch (beim Script-Load) – schlug
+ *     der fehl, blieb der Injector für die ganze Sessioninaktiv.
+ *   – stats().proxyActive / stats().installError: Diagnose, WARUM die
+ *     Flower-Cards nicht übersetzen (Proxy inaktiv? Fehlergrund?).
+ *   – Die Wiki-Karte verifiziert nach jedem 🔌-Inject den Lesepfad
+ *     rück und meldet im Feedback, ob der Proxy tatsächlich übersetzt.
+ *
  * ── NEU in v1.1 ──────────────────────────────────────────────────────────
  * • 🔌 INJECT-KNOPF DER WIKI-KARTE (ab v6.7): Die Wiki-Karte hat in
  *   Detailansicht + Info-Fenster einen „🔌 Injecten“-Knopf. Er übersetzt
@@ -100,7 +112,7 @@
 (function () {
   "use strict";
 
-  const OPB_INJECT_VERSION = "1.1.0";
+  const OPB_INJECT_VERSION = "1.2.0";
   const OPB_CACHE_KEY = "opb_wiki_cache_v2";        // GEMEINSAM mit der Wiki-Karte
   const OPB_LANG_KEY = "opb_wiki_lang";             // gemeinsame Laufzeit-Sprachwahl
   const OPB_COOLDOWN_KEY = "opb_inject_cooldown_v1"; // Injector-intern (KI-Fehler-Cooldown)
@@ -128,6 +140,8 @@
   let pollTimer = null;
   let translationEpoch = 0;      // bump → Klon-Cache ungültig
   let cacheRaw = null;           // letzter gesehener localStorage-Rohstring
+  let installError = null;       // v1.2: Grund der (letzten) Installationsstörung
+  let statesGetFn = null;        // v1.2: Referenz auf den aktiven states-Getter
   let memTranslations = new Map(); // "pid|lang" → Entry (exakte Keys)
   let memLower = new Map();        // "pid|lang" (klein) → Entry (Fallback-Lookup)
   let langMemo = null;
@@ -688,15 +702,32 @@
   }
 
   /* ─────────────── Öffentliche API ─────────────── */
+  /* v1.2: Ist der states-Getter auf `installedHass` wirklich UNSERER?
+     (Das Frontend kann das hass-Objekt austauschen oder describeProperty-
+     Zugriffe später überschreiben – dann wäre der Proxy zwar "da", aber
+     unwirksam. Der Wiki-Karten-🔌-Knopf meldet das im Feedback. */
+  function proxyActive() {
+    if (!installedHass || !proxyRef || !statesGetFn) return false;
+    try {
+      const d = Object.getOwnPropertyDescriptor(installedHass, "states");
+      return !!(d && typeof d.get === "function" && d.get === statesGetFn);
+    } catch (e) { return false; }
+  }
+
   function install(hass, opts) {
     if (!hass || typeof hass !== "object") return false;
     mergeOptions(opts);
     if (typeof Proxy !== "function") {
+      installError = "proxy-unavailable";
       warnOnce("proxy", "Proxy nicht verfügbar – Injector inaktiv.");
       return false;
     }
-    if (installedHass === hass && proxyRef) return true; // schon installiert
+    // v1.2: Nur "schon installiert", wenn der Proxy TATSÄCHLICH aktiv ist –
+    // vorher reichte installedHass===hass && proxyRef (einmaliger Versuch,
+    // dann für die ganze Session festgefahren).
+    if (installedHass === hass && proxyActive()) return true;
     if (!hass.states) {
+      installError = "no-states";
       warnOnce("nostates", "hass.states fehlt noch – Installation später erneut versuchen.");
       return false;
     }
@@ -705,10 +736,12 @@
     origDescriptor = Object.getOwnPropertyDescriptor(hass, "states") || null;
     proxyRef = makeProxy(realStates);
     try {
+      const getter = function () { return proxyRef; };
+      statesGetFn = getter;
       Object.defineProperty(hass, "states", {
         configurable: true,
         enumerable: origDescriptor ? origDescriptor.enumerable !== false : true,
-        get: function () { return proxyRef; },
+        get: getter,
         set: function (v) {
           if (v === proxyRef) return;
           realStates = v;
@@ -719,10 +752,12 @@
       try {
         hass.states = proxyRef;
       } catch (e2) {
+        installError = "wrap-failed";
         warnOnce("wrap", "hass.states ließ sich nicht umbauen – Injector inaktiv.");
         return false;
       }
     }
+    installError = null;
     installedHass = hass;
     cloneCache.clear();
     aiTried.clear();
@@ -757,6 +792,8 @@
 
   function uninstall() {
     if (installedHass) restoreDescriptor(installedHass);
+    installError = null;
+    statesGetFn = null;
     stopPolling();
     try {
       if (storagePatched && origSetItem) {
@@ -772,10 +809,31 @@
     console.info("[openplantbook-inject] deaktiviert.");
   }
 
+  /* v1.2: Idempotente Installation – die Wiki-Karte ruft das bei JEDEM
+     hass-Update auf (opbInjectMaybe): installiert (neu), falls der Proxy
+     fehlt/verdrängt wurde oder ein anderes hass-Objekt vorliegt; sonst nur
+     Options-Update. Liefert {ok, already, reason} für die Diagnose. */
+  function ensureInstalled(hass, opts) {
+    mergeOptions(opts);
+    if (!hass || typeof hass !== "object") {
+      return { ok: false, already: false, reason: "no-hass" };
+    }
+    if (!hass.states) {
+      return { ok: false, already: false, reason: "no-states" };
+    }
+    if (installedHass === hass && proxyActive()) {
+      return { ok: true, already: true, reason: null };
+    }
+    const ok = install(hass, {});
+    return { ok: !!ok, already: false, reason: ok ? null : (installError || "unknown") };
+  }
+
   function stats() {
     return {
       version: OPB_INJECT_VERSION,
       installed: !!installedHass,
+      proxyActive: proxyActive(),   // v1.2:states-Getter wirklich unser?
+      installError: installError,   // v1.2: Fehlergrund der letzten Installation
       lang: resolveLang(),
       domains: options.domains.slice(),
       ai: options.ai,
@@ -859,6 +917,8 @@
   window.__openplantbookCareInjector = {
     version: OPB_INJECT_VERSION,
     install: install,
+    /* v1.2: idempotent – installiert (erneut) nur, wenn nötig */
+    ensureInstalled: ensureInstalled,
     setOptions: setOptions,
     uninstall: uninstall,
     stats: stats,

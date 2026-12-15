@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Cards v6.7.1 – Test-Harness (Inject-Robustheit + Verifikation + Scroll-Fix)</title>
+</head>
+<body>
+<h2>OpenPlantbook Cards v6.7.1 – Inject-Proxy & Bibliotheks-Scroll</h2>
+<pre id="results">läuft…</pre>
+
+<script>
+/* Fake-Storage, falls localStorage blockiert ist */
+(function () {
+  try { localStorage.setItem("__p", "1"); localStorage.removeItem("__p"); }
+  catch (e) {
+    const mem = {};
+    Object.defineProperty(window, "localStorage", { value: {
+      getItem: (k) => (k in mem ? mem[k] : null),
+      setItem: (k, v) => { mem[k] = String(v); },
+      removeItem: (k) => { delete mem[k]; },
+      clear: () => { Object.keys(mem).forEach((k) => delete mem[k]); },
+    }, configurable: true });
+  }
+})();
+
+/* ── Fixture: Echte Server-Shape (Geldbaum Mama + Arten-Entität) ── */
+const PLANT_GELDBAUM = {
+  entity_id: "plant.geldbaum_mama",
+  state: "ok",
+  last_updated: "2026-12-15T10:00:00.000000+00:00",
+  context: { id: "ctx-gm", parent_id: null, user_id: null },
+  attributes: {
+    friendly_name: "Geldbaum mama",
+    species: "Crassula ovata",
+    species_original: "crassula ovata",
+    care_watering: "Drought-resistant; water when soil is dry; reduce watering in summer.",
+    care_sunlight: "Likes light, tolerates half-shade, dorms in hot summers, place in scattered light",
+    care_soil: "Peat and akadama mixed in a 3:1 ratio",
+    care_pruning: "Remove dead and rotten parts timely.",
+    care_fertilization: "Dilute fertilizers as directed; apply monthly in spring and autumn.",
+  },
+};
+const SPECIES_CRASSULA = {
+  entity_id: "openplantbook.crassula_ovata",
+  state: "Crassula ovata",
+  last_updated: "2026-12-15T03:00:00.000000+00:00",
+  context: { id: "ctx-cra", parent_id: null, user_id: null },
+  attributes: {
+    pid: "crassula ovata", display_pid: "Crassula ovata", alias: "crassula ovata",
+    category: "Crassulaceae", common_names: [],
+    sunlight: "Likes light, tolerates half-shade, dorms in hot summers, place in scattered light",
+    fertilization: "Dilute fertilizers as directed; apply monthly in spring and autumn.",
+    soil: "Peat and akadama mixed in a 3:1 ratio",
+    pruning: "Remove dead and rotten parts timely.",
+    watering: "Drought-resistant; water when soil is dry; reduce watering in summer.",
+    image_url: "/local/images/plants/crassula ovata.jpg",
+    max_temp: 35, min_temp: 8,
+  },
+};
+function mkStates() {
+  return {
+    "plant.geldbaum_mama": JSON.parse(JSON.stringify(PLANT_GELDBAUM)),
+    "openplantbook.crassula_ovata": JSON.parse(JSON.stringify(SPECIES_CRASSULA)),
+    "sensor.tick": { entity_id: "sensor.tick", state: "1",
+      last_updated: "2026-12-15T10:00:00.000000+00:00",
+      context: { id: "c1", parent_id: null, user_id: null },
+      attributes: { unit_of_measurement: "" } },
+  };
+}
+function mkHass(states) {
+  return {
+    states: states || mkStates(),
+    language: "de",
+    callService: function () { return Promise.resolve({}); },
+    callWS: function () { return Promise.resolve({ response: { speech: { plain: { speech: "{}" } } } }); },
+  };
+}
+function resetCache() {
+  localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+    library: {}, favorites: {}, translations: {}, names: {}, history: [],
+  }));
+  localStorage.removeItem("opb_wiki_lang");
+}
+const RU_MAP = { watering: "Засухоустойчив; поливайте, когда почва высохла.", sunlight: "Любит свет.",
+  soil: "Торф и академа 3:1.", pruning: "Удаляйте сухое.", fertilization: "Удобрения разведите." };
+
+/* ── Injector + Wiki-Karte laden ── */
+let loadedWiki = false, loadedInject = false;
+const s0 = document.createElement("script");
+s0.src = "../openplantbook-care-injector.js";
+s0.onload = function () { loadedInject = true; };
+s0.onerror = function () { window.__injectLoadError = true; };
+document.head.appendChild(s0);
+
+const s1 = document.createElement("script");
+s1.src = "../openplantbook-wiki-card.js";
+s1.onload = function () { loadedWiki = true; setTimeout(runTests, 150); };
+s1.onerror = function () { document.getElementById("results").textContent = "wiki-card nicht geladen"; };
+document.head.appendChild(s1);
+
+async function runTests() {
+  const R = [];
+  const ok = (name, cond, info) => R.push({ name: name, pass: !!cond, info: info || "" });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const H = window.__opbTestHooks || {};
+  const I = window.__openplantbookCareInjector;
+  try {
+    /* ── T0: Versionen ── */
+    ok("T00 wiki 6.7.1 + injector 1.2.x geladen", loadedWiki && loadedInject
+       && /^6\.7\.\d+$/.test(String(window.__openplantbookVersion || ""))
+       && /^1\.2\.\d+$/.test(String((I || {}).version || "")),
+       "wiki=" + window.__openplantbookVersion + " inj=" + (I || {}).version);
+
+    /* ── T10: ensureInstalled – Grundinstallation ── */
+    ok("T10a ensureInstalled vorhanden", typeof (I || {}).ensureInstalled === "function");
+    const hass1 = mkHass();
+    resetCache();
+    localStorage.setItem("opb_wiki_lang", "ru");
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+      translations: { "crassula ovata|ru": { ts: Date.now(), map: RU_MAP } },
+    }));
+    let r = I.ensureInstalled(hass1, { language: "ru", ai: false });
+    ok("T10b Erst-Installation ok", r.ok === true && r.already === false, JSON.stringify(r));
+    let st = I.stats();
+    ok("T10c stats: installed + proxyActive + kein Fehler",
+       st.installed === true && st.proxyActive === true && !st.installError, JSON.stringify({
+         installed: st.installed, proxyActive: st.proxyActive, err: st.installError }));
+
+    /* ── T11: states-Proxy übersetzt (Genau so lesen die Flower-Cards!) ── */
+    const read1 = hass1.states["plant.geldbaum_mama"];
+    ok("T11a care_watering übersetzt (Proxy liest)",
+       read1.attributes.care_watering === RU_MAP.watering,
+       "got: " + String(read1.attributes.care_watering).slice(0, 50));
+    ok("T11b Original-Shape intakt (entity_id etc.)", read1.entity_id === "plant.geldbaum_mama");
+    const read2 = hass1.states["plant.geldbaum_mama"];
+    ok("T11c Klon referenzstabil", read2 === read1);
+    ok("T11d nicht-Pflanze unberührt", hass1.states["sensor.tick"].state === "1");
+
+    /* ── T12: ensureInstalled idempotent ── */
+    const proxyBefore = hass1.states;
+    r = I.ensureInstalled(hass1, { language: "ru", ai: false });
+    ok("T12a zweiter Aufruf: already=true", r.ok === true && r.already === true, JSON.stringify(r));
+    ok("T12b gleicher Proxy", hass1.states === proxyBefore);
+
+    /* ── T13: hass-AUSTAUSCH → Re-Installation (der eigentliche Fix) ── */
+    const hass2 = mkHass();          // frisches Root-Objekt (wie bei Frontend-Wechsel)
+    r = I.ensureInstalled(hass2, { language: "ru", ai: false });
+    ok("T13a Re-Installation auf neuem hass ok", r.ok === true && r.already === false, JSON.stringify(r));
+    ok("T13b neuer hass übersetzt",
+       hass2.states["plant.geldbaum_mama"].attributes.care_watering === RU_MAP.watering);
+    /* Alter hass wieder frei (Restore) */
+    ok("T13c alten hass-Restore stellt Original wieder her",
+       hass1.states["plant.geldbaum_mama"].attributes.care_watering
+         === PLANT_GELDBAUM.attributes.care_watering);
+
+    /* ── T14: Verifikation opbInjectVerifyPath ── */
+    resetCache();
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+      translations: { "crassula ovata|de": { ts: Date.now(), map: {
+        watering: "Trockenheitsverträglich.", sunlight: "Liebt Licht.", soil: "Torf.",
+        pruning: "Schneiden.", fertilization: "Düngen." } } },
+    }));
+    const hass3 = mkHass();
+    I.ensureInstalled(hass3, { language: "de", ai: false });
+    const res3 = await H.injectCare(hass3, "crassula ovata", "de", {});
+    const ver = H.injectVerifyPath(hass3, res3);
+    ok("T14a Verifikation: pathOk=true wenn Proxy aktiv", ver.pathOk === true
+       && ver.installed === true && ver.proxyActive === true, JSON.stringify(ver));
+    /* Jetzt den Proxy bewusst entfernen (wie ein fehlgeschlagener Installationsversuch) */
+    const rawStates3 = hass3.states; // aktueller Klon…
+    const realTarget3 = rawStates3;  // Proxy – Ziel unsichtbar; wir löschen den Descriptor stattdessen
+    try {
+      const d = Object.getOwnPropertyDescriptor(hass3, "states");
+      Object.defineProperty(hass3, "states", { value: d && d.set ? undefined : undefined, configurable: true, writable: true });
+    } catch (e) { /* egal */ }
+    /* saubere Methode: uninstall + Re-Install auf "rohes" Object nicht möglich –
+       stattdessen: stats().proxyActive nach Descriptor-Delete prüfen */
+    const deleteOk = (() => { try { delete hass3.states; return true; } catch (e) { return false; } })();
+    if (deleteOk) {
+      Object.defineProperty(hass3, "states", { value: mkStates(), configurable: true, writable: true });
+    }
+    const ver2 = H.injectVerifyPath(hass3, res3);
+    ok("T14b Verifikation: pathOk=false wenn Descriptor weg", ver2.pathOk === false,
+       JSON.stringify(ver2));
+    const st3 = I.stats();
+    ok("T14c stats proxyActive=false nach Descriptor-Verlust", st3.proxyActive === false);
+    I.uninstall();
+    const st4 = I.stats();
+    ok("T14d uninstall → installed=false", st4.installed === false);
+
+    /* ── T20: opbInjectMaybe installiert bei JEDEM set hass nach (Self-Healing) ── */
+    resetCache();
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+      translations: { "crassula ovata|de": { ts: Date.now(), map: {
+        watering: "UI-Trocken.", sunlight: "UI-Licht.", soil: "UI-Erde.",
+        pruning: "UI-Schnitt.", fertilization: "UI-Dünger." } } },
+    }));
+    const hassUI = mkHass();
+    I.uninstall(); // "kaputte Session" simulieren: kein Injector aktiv
+    const card = document.createElement("openplantbook-wiki-card");
+    card.setConfig({ type: "custom:openplantbook-wiki-card", language: "de" });
+    document.body.appendChild(card);
+    card.hass = hassUI;           // → set hass → opbInjectMaybe → ensureInstalled
+    await wait(120);
+    const stUI = I.stats();
+    ok("T20a set hass hat installiert (Self-Healing)",
+       stUI.installed === true && stUI.proxyActive === true, JSON.stringify({
+         installed: stUI.installed, proxyActive: stUI.proxyActive }));
+    ok("T20b UI-hass übersetzt",
+       hassUI.states["plant.geldbaum_mama"].attributes.care_watering === "UI-Trocken.");
+    /* hass-Wechsel bei laufender Karte */
+    const hassUI2 = mkHass();
+    card.hass = hassUI2;
+    await wait(60);
+    ok("T20c Re-Installation bei hass-Wechsel",
+       hassUI2.states["plant.geldbaum_mama"].attributes.care_watering === "UI-Trocken.");
+
+    /* ── T21: Scroll-Fix – identische Liste = kein Rebuild; geänderte Liste = Scroll bleibt ── */
+    const libCache = { library: {}, favorites: {}, translations: {}, names: {}, history: [] };
+    for (let i = 0; i < 14; i++) {
+      libCache.library["pflanze " + i] = {
+        ts: Date.now() - i * 1000, botanical: "Species " + i, display: "Pflanze " + i,
+        care: { watering: "Wasser " + i }, metrics: {}, image: null, common_names: [],
+      };
+    }
+    localStorage.setItem("opb_wiki_cache_v2", JSON.stringify(libCache));
+    const card2 = document.createElement("openplantbook-wiki-card");
+    card2.setConfig({ type: "custom:openplantbook-wiki-card", language: "de", inject_translations: false });
+    document.body.appendChild(card2);
+    const hassSC = mkHass();
+    card2.hass = hassSC;
+    await wait(80);
+    const libTab = card2.shadowRoot.querySelector(".opb-favtab.lib");
+    if (libTab) { libTab.click(); await wait(120); }
+    const resEl = card2.shadowRoot.querySelector(".opb-results");
+    ok("T21a Bibliothek sichtbar (14 Einträge)", !!resEl && resEl.querySelectorAll(".opb-lib-item").length >= 10,
+       resEl ? String(resEl.querySelectorAll(".opb-lib-item").length) : "kein Container");
+    /* Der echte Scroller ist das INNERE .opb-history-Element (32vh, overflow)
+       – dort wird hin- und hergescrollt. */
+    resEl.style.maxHeight = "200px";
+    const innerScroller = () => resEl.querySelector(".opb-history");
+    let sc = innerScroller();
+    ok("T21b0 innerer Scroll-Container vorhanden",
+       !!sc && sc.scrollHeight > sc.clientHeight + 50,
+       sc ? "scrollH=" + sc.scrollHeight + " clientH=" + sc.clientHeight : "kein Container");
+    sc.scrollTop = 150;
+    await wait(30);
+    ok("T21b gescrollt (scrollTop>0 vor Re-Render)", sc.scrollTop > 0, "top=" + sc.scrollTop);
+    /* 1) UNVERÄNDERTES hass → _render → keine Inhaltsänderung → Scroll MUSS bleiben */
+    card2.hass = hassSC;
+    await wait(60);
+    sc = innerScroller() || sc;
+    ok("T21c Scroll nach identischem Re-Render erhalten", sc.scrollTop > 0,
+       "top=" + sc.scrollTop);
+    resEl.__lastTop = sc.scrollTop;
+    /* 2) ECHTE Inhaltsänderung (neuer Bibliothekseintrag) → Rebuild → Scroll bleibt */
+    const beforeTop = resEl.__lastTop;
+    const itemsBefore = resEl.querySelectorAll(".opb-lib-item").length;
+    H.upsert(hassSC, "zusatz pflanze", {});
+    card2.hass = hassSC;
+    await wait(60);
+    const resEl2 = card2.shadowRoot.querySelector(".opb-results");
+    const sc2 = resEl2.querySelector(".opb-history");
+    const itemsAfter = resEl2.querySelectorAll(".opb-lib-item").length;
+    ok("T21d Scroll nach echtem Re-Render (Rebuild) erhalten",
+       itemsAfter > itemsBefore && !!sc2 && sc2.scrollTop > 0
+       && Math.abs(sc2.scrollTop - beforeTop) <= 5,
+       "items " + itemsBefore + "→" + itemsAfter + ", top=" + (sc2 ? sc2.scrollTop : "-")
+       + " (erwartet ~" + beforeTop + ")");
+    card.remove(); card2.remove();
+  } catch (e) {
+    R.push({ name: "EXCEPTION", pass: false, info: (e && e.stack) || String(e) });
+  }
+  const passed = R.filter((r) => r.pass).length;
+  document.getElementById("results").textContent = passed + "/" + R.length + " Tests bestanden\n"
+    + R.map((r) => (r.pass ? "✓ " : "✗ ") + r.name + (r.info ? " — " + r.info : "")).join("\n");
+  window.__testResults = R;
+}
+</script>
+</body>
+</html>

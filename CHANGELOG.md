@@ -1,6 +1,44 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0 → v6.4.0 → v6.5.0 → v6.6.0 → v6.7.0
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → v6.1 → v6.2 → v6.2.1 → v6.3.0 → v6.4.0 → v6.5.0 → v6.6.0 → v6.7.0 → v6.7.1
+
+## ✨ v6.7.1 (Inject-Robustheit + Verifikation, Bibliotheks-Scroll-Fix)
+
+### 🔌 Inject: warum die Flower-Cards englisch blieben – und dass es jetzt geht
+- **Ursache:** Der Care-Injector wurde nur EINMALig installiert (beim
+  Script-Load der Wiki-Karte). Schlug dieser eine Versuch fehl – oder tauchte
+  das `hass`-Objekt des Frontends aus –, blieb der Injector für die gesamte
+  Session inaktiv: Die `plant.*`-Entitäten wurden nie übersetzt, und die
+  Flower-Cards (die ihre Care-Texte über `hass.states` lesen) blieben Englisch
+  – obwohl der 🔌-Knopf intern „Erfolg“ meldete (Cache war ja geschrieben).
+- **Fix (Injector v1.2.0 + Wiki-Karte):** Die Karte prüft bei JEDEM `hass`-
+  Update über `ensureInstalled()` nach und installiert bei Bedarf NEU
+  (auch bei hass-Objekt-Wechsel). `stats().proxyActive`/`installError`
+  liefern Diagnosedaten.
+- **Verifikation im Feedback:** Nach jedem 🔌-Inject liest die Karte den
+  Lesepfad rückwärts (`hass.states` → `care_*` der Pflanz-Entität) und meldet
+  zusätzlich: „🌼 Flower-Card-Pfad ✓ aktiv“ oder „⚠ Flower-Card-Pfad ✗
+  inaktiv“ (Details in der Konsole, F12). Damit ist sofort sichtbar, ob die
+  Flower-Cards wirklich übersetzt bekommen.
+
+### 🌱 Bibliotheks-Scroll: kein Zurückspringen mehr
+- **Ursache:** `set hass` löst bei JEDER HA-Zustandsänderung `_render()` aus –
+  bei häufig ändernden Sensoren wurde die Bibliotheksliste dadurch mehrmals pro
+  Sekunde per `innerHTML` neu aufgebaut; der eigentliche Scroll-Container
+  (`.opb-history`) wurde dabei destroyt → die Liste sprang nach oben zurück
+  (mal hielt es, mal nicht – je nach Timing der State-Updates).
+- **Fix:** Neue `_setResultsHtml()`: (1) Identische Listen werden gar nicht
+  erst neu gesetzt (kein Rebuild → Scroll bleibt unberührt); (2) bei echten
+  Änderungen werden die Scrollpositionen (äußerer Container + inneres
+  `.opb-history`-Element) gesichert und nach dem Rebuild wiederhergestellt.
+  Gilt für Bibliothek, Favoriten, Verlauf und Suchergebnisse.
+
+### 🧪 Tests
+- Neuer Harness `tests/test-v671-fixes.html`: **25/25** (ensureInstalled
+  idempotent + bei hass-Wechsel, Proxy-Übersetzung an der echten Geldbaum-
+  Shape, stats-Diagnose, Verifikation pos./neg., Self-Healing über `set hass`,
+  Scroll-Erhalt identisch + bei Rebuild). Bestehend grün: v6.7 UI 44/44 ·
+  v6.5 UI 27/27 · Bibliothek 24/24 · Injector 32/32.
 
 ## ✨ v6.7.0 (⟳ immer sichtbar, Cache-Badge, 🔌 Inject-Knopf, Übersetzungs-Watchdog)
 
