@@ -297,7 +297,8 @@ async function runTests() {
       "sensor.test": SENSOR_TEST,
     });
     const card = document.createElement("openplantbook-wiki-card");
-    card.setConfig({ type: "custom:openplantbook-wiki-card", language: "de" });
+    // v6.8.1: Injector ist Opt-in – explizit aktivieren (vorher Default an)
+    card.setConfig({ type: "custom:openplantbook-wiki-card", language: "de", inject_translations: true });
     document.body.appendChild(card);
     card.hass = hassUI;
     await wait(60);

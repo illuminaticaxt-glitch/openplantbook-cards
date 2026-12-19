@@ -63,9 +63,12 @@
  * echten State lesen) bleibt unangetastet.
  *
  * ── Installation ──────────────────────────────────────────────────────────
- * A) AUTOMATISCH (empfohlen): ab v6.4 über die Wiki-Karte
- *    (openplantbook-wiki-card.js) – Option `inject_translations: true`
- *    (Default). Die Wiki-Karte lädt diese Datei aus ihrem eigenen Ordner
+ * A) ÜBER DIE WIKI-KARTE (Opt-in, Default AUS seit Wiki-Karte v6.8.1):
+ *    Option `inject_translations: true` in der Wiki-Karte
+ *    (openplantbook-wiki-card.js). Ohne explizites `true` lädt die
+ *    Wiki-Karte diese Datei NICHT und installiert sie nicht – der
+ *    hass.states-Proxy und der Storage-Hook kommen dann nicht zustande.
+ *    Die Wiki-Karte lädt diese Datei aus ihrem eigenen Ordner
  *    (gleiches HACS-Repo) und installiert sie. Sprache/Agent/translate_auto
  *    folgen der Wiki-Karte inkl. Laufzeit-Sprachdropdown.
  *

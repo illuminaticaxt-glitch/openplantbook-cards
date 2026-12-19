@@ -1,6 +1,35 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → … → v6.7.0 → v6.7.1 → v6.8.0
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → … → v6.7.0 → v6.7.1 → v6.8.0 → v6.8.1
+
+## ✨ v6.8.1 (Care-Injector nur noch Opt-in – HACS-Default-Review)
+
+### 🔌 `inject_translations` ist jetzt Default AUS (vorher: an)
+- **Änderung:** Ohne explizites `inject_translations: true` lädt die Wiki-Karte
+  `openplantbook-care-injector.js` nicht und installiert ihn nicht. Es gibt
+  dann weder den `hass.states`-Proxy noch den `Storage.prototype`-Patch
+  für das ganze Frontend – genau die stille, globale Änderung, die der
+  HACS-Reviewer (frenck, PR hacs/default#16291) beanstandet hatte.
+- **Aktivierung:** `inject_translations: true` in YAML oder die
+  Editor-Checkbox (jetzt standardmäßig unmarkiert). Bestehende Configs mit
+  `true` funktionieren unverändert; Configs ohne den Schalter (früher
+  implizit an) schalten ihn jetzt aus – bitte bei Bedarf `true` setzen.
+- **Deaktivieren:** Schaltet man von `true` zurück, deinstalliert die Karte
+  einen von ihr installierten Injector sofort wieder (`uninstall()` – Proxy
+  und Storage-Hook werden zurückgebaut). Der eigenständige Injector
+  (Status-Chip-Karte) bleibt eine eigene, explizite Route.
+- **Knöpfe/Meldungen:** Der 🔌-Knopf in `auto` erscheint weiterhin nur, wenn
+  der Injector geladen ist (also mit Opt-in oder Standalone-Karte); die
+  „kein Injector“-Meldung verweist jetzt auf `inject_translations: true`
+  statt auf `false` (alle 7 Sprachen).
+- **Doku:** README erklärt weiterhin ausführlich, was der Injector tut
+  (inkl. Proxy + Storage-Patch); die HACS-Installation führt jetzt zuerst
+  über die Suche nach „OpenPlantbook Cards“ im Default-Katalog, der Weg
+  über Custom Repositories ist die Alternative.
+- **Tests:** Neuer Harness `tests/test-v681-optin.html` (Default aus,
+  explizites `true` installiert + übersetzt, Deaktivierung deinstalliert);
+  v6.7/v6.7.1-Harnesses setzen den Schalter jetzt explizit. Version
+  `OPB_VERSION` → 6.8.1.
 
 ## ✨ v6.8.0 (Server-Cache: geräteübergreifend, persistent, ohne Browser-Raum)
 

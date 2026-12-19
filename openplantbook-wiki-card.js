@@ -46,8 +46,9 @@
  *   Flower-Cards (plant.*-Entitäten mit care_*-Attributen). Feedback:
  *   welche Entitäten getroffen wurden („✓ DE · Cache → plant.xxx“).
  *   Sprache = Laufzeit-Dropdown. Erscheint automatisch, sobald der
- *   Care-Injector geladen ist (inject_translations: true = Default;
- *   inject_button: false verbirgt ihn, true erzwingt ihn).
+ *   Care-Injector geladen ist (inject_translations: true, Opt-in ab
+ *   v6.8.1, Default aus; inject_button: false verbirgt ihn, true
+ *   erzwingt ihn).
  * • WATCHDOG FÜR ÜBERSETZUNGEN (120 s): Ein hängender Agent lässt den
  *   Übersetzen-Knopf nicht mehr ewig „⏳“ zeigen – Timeout = sichtbarer
  *   Fehler + erneuter Versuch möglich (⟳ ist ja immer da).
@@ -68,6 +69,19 @@
  *   – Ohne Integration: exakt das bisherige Verhalten (nur localStorage),
  *     keine Fehler – die Karte prüft per WS-Ping und schaltet still zurück.
  *   Diagnose: Konsole „Server-Cache aktiv“ + `window.__opbCacheSync`.
+ *
+ * ── NEU in v6.8.1 ───────────────────────────────────────────────────────
+ * • CARE-INJECTOR NUR NOCH OPT-IN (HACS-Default-Review): `inject_translations`
+ *   ist jetzt Default AUS. Ohne explizites `inject_translations: true` lädt
+ *   die Wiki-Karte openplantbook-care-injector.js nicht und installiert
+ *   ihn nicht – kein hass.states-Proxy, kein Storage-Patch, keine
+ *   Flower-Card-Übersetzung. Nur mit `true` (YAML oder Editor-Checkbox,
+ *   jetzt standardmäßig unmarkiert) passiert das, was die README im
+ *   Abschnitt „Care-Text-Injector“ beschreibt. Wer das Injector-Script
+ *   deaktiviert (true → aus/fehlend), bekommt einen von der Wiki-Karte
+ *   installierten Injector sofort wieder deinstalliert (Proxy +
+ *   Storage-Hook werden zurückgebaut). Der eigenständige Injector
+ *   (Status-Chip-Karte) bleibt eine eigene, explizite Opt-in-Route.
  *
  * ── NEU in v6.7.1 ───────────────────────────────────────────────────────
  * • INJECT-ROBUSTHEIT: Der Care-Injector (v1.2) wird bei JEDEM hass-Update
@@ -111,7 +125,8 @@
  *
  * ── NEU in v6.4 ────────────────────────────────────────────────────────
  * • CARE-TEXT-INJECTOR FÜR OLEN'S FLOWER-CARDS (inject_translations,
- *   Opt-out): Die Wiki-Karte lädt openplantbook-care-injector.js (gleiches
+ *   ab v6.8.1 Opt-in, Default aus – vorher Default an): Die Wiki-Karte
+ *   lädt openplantbook-care-injector.js (gleiches
  *   HACS-Repo) und übersetzt damit die Pflegehinweise (care_*-Attribute)
  *   von Olen's flower-card / flower-care-card / flower-care-agenda IM
  *   BROWSER – ohne Fork seiner Integration/Karte. Übersetzungsquellen:
@@ -442,11 +457,15 @@
  *                                        Ohne Angabe antwortet der System-Assistent.)
  *   translate_auto: false                (optional: Care-Texte im Detail-/Modal-View
  *                                        automatisch übersetzen, wenn übersetzbar)
- *   inject_translations: true            (NEU in v6.4, Opt-out: Pflegehinweise von
+ *   inject_translations: true            (Opt-in, Default AUS seit v6.8.1 –
+ *                                        vorher Default an: Pflegehinweise von
  *                                        Olen's Flower-Cards im selben Dashboard
- *                                        übersetzen – Details im Header der
- *                                        openplantbook-care-injector.js und im
- *                                        README-Abschnitt „Care-Text-Injector")
+ *                                        übersetzen, indem hass.states per
+ *                                        Proxy und Storage.prototype.setItem/
+ *                                        removeItem für das ganze Frontend
+ *                                        gepatcht werden – Details im Header
+ *                                        der openplantbook-care-injector.js und
+ *                                        im README-Abschnitt „Care-Text-Injector")
  *   inject_button: auto                  (NEU in v6.7, Wiki-Karte: 🔌-Knopf in
  *                                        Detailansicht + Info-Fenster – übersetzt
  *                                        die Care-Texte der geöffneten Pflanze
@@ -547,7 +566,7 @@
  * Übersetzungen werden erkannt und mit partial/missing markiert (s. o.).
  */
 
-const OPB_VERSION = "6.8.0"; // Diagnose-Marker (window.__openplantbookVersion)
+const OPB_VERSION = "6.8.1"; // Diagnose-Marker (window.__openplantbookVersion)
 const OPB_DOMAIN = "openplantbook";
 const OPB_SEARCH = "openplantbook.search_result";
 const OPB_CACHE_KEY = "opb_wiki_cache_v2";
@@ -625,8 +644,9 @@ const opbEsc = (s) => String(s ?? "")
  * HACS-Repo) und installiert ihn auf das hass-Objekt: Übersetzt die
  * care_*-Attribute von Pflanzen-Entitäten beim LESEN, sodass Olen's
  * flower-card / flower-care-card / flower-care-agenda übersetzte
- * Pflegehinweise zeigen – ohne Fork. Standard aktiv (inject_translations:
- * false = Opt-out). Schlägt das Laden fehl (z. B. altes Repo ohne
+ * Pflegehinweise zeigen – ohne Fork. OPT-IN (v6.8.1, Default AUS): Nur
+ * mit `inject_translations: true` wird geladen/installiert (vorher:
+ * Default an, Opt-out). Schlägt das Laden fehl (z. B. altes Repo ohne
  * Injector-Datei), läuft die Wiki-Karte normal weiter + Konsolen-Warnung. */
 const OPB_INJECT_SRC = (function () {
   try {
@@ -639,7 +659,7 @@ const OPB_INJECT_SRC = (function () {
   } catch (e) { /* egal */ }
   return "";
 })();
-const opbInjectState = { loading: false, failed: false };
+const opbInjectState = { loading: false, failed: false, enabled: false, wikiInstalled: false, enabledCards: new Set() };
 
 function opbInjectOpts(cfg) {
   return {
@@ -656,7 +676,28 @@ function opbInjectOpts(cfg) {
    opb_wiki_lang) – der Sprachwechsel wirkt damit ohne Neuladen. */
 function opbInjectMaybe(card, hass) {
   const cfg = (card && card._config) || {};
-  if (cfg.inject_translations === false) return; // Opt-out
+  // v6.8.1: OPT-IN, Default AUS – nur explizites `true` aktiviert den
+  // Injector. Ohne `true` wird nichts geladen/installiert (kein
+  // hass.states-Proxy, kein Storage-Patch). Deinstalliert wird erst,
+  // wenn KEINE Wiki-Karte mehr aktiviert ist (enabledCards) – eine
+  // zweite Karte ohne Opt-in darf die Installation einer Karte mit
+  // `true` nicht wieder rückgängig machen.
+  if (card) {
+    if (cfg.inject_translations === true) opbInjectState.enabledCards.add(card);
+    else opbInjectState.enabledCards.delete(card);
+  }
+  opbInjectState.enabled = opbInjectState.enabledCards.size > 0;
+  if (!opbInjectState.enabled) {
+    if (opbInjectState.wikiInstalled) {
+      opbInjectState.wikiInstalled = false;
+      try {
+        const injOff = window.__openplantbookCareInjector;
+        if (injOff && typeof injOff.uninstall === "function") injOff.uninstall();
+      } catch (e) { /* Deinstallation ist Komfort – der nächste hass-Update versucht es erneut */ }
+    }
+    return;
+  }
+  if (!card || cfg.inject_translations !== true) return; // andere Karte aktiviert, diese nicht
   const inj = window.__openplantbookCareInjector;
   if (inj) {
     // v6.7.1: Bei JEDEM hass-Update nachprüfen – (re-)installieren, falls der
@@ -676,6 +717,8 @@ function opbInjectMaybe(card, hass) {
       if (r && r.ok === false) {
         console.debug("[openplantbook] Care-Inject (Re-)Installation fehlgeschlagen ("
           + (r.reason || "?") + ") – Flower-Cards bleiben im Originalton.");
+      } else if (r && r.ok !== false) {
+        opbInjectState.wikiInstalled = true; // v6.8.1: Deaktivierung muss wieder deinstallieren koennen
       }
     } catch (e) { /* Injector läuft; Option-Update ist nur Komfort */ }
     return;
@@ -692,11 +735,14 @@ function opbInjectMaybe(card, hass) {
   s.async = true;
   s.onload = function () {
     opbInjectState.loading = false;
+    // v6.8.1: Zwischen Load-Start und onload deaktiviert? Dann nicht installieren.
+    if (!opbInjectState.enabled) return;
     try {
       const i2 = window.__openplantbookCareInjector;
       if (i2) {
         if (typeof i2.ensureInstalled === "function") i2.ensureInstalled(hass, opbInjectOpts(cfg));
         else i2.install(hass, opbInjectOpts(cfg));
+        opbInjectState.wikiInstalled = true;
       }
     } catch (e) {
       console.warn("[openplantbook] Care-Inject-Installation fehlgeschlagen:", e);
@@ -1254,7 +1300,7 @@ const OPB_I18N = {
     injectFail: "⚠ Inject fehlgeschlagen – Originaltext bleibt sichtbar.",
     injectPathOk: "🌼 Flower-Card-Pfad ✓ aktiv",
     injectPathBad: "⚠ Flower-Card-Pfad ✗ inaktiv – Injector/Proxy blockiert (Details: Konsole F12).",
-    injectNoInjector: "⚠ Care-Inject nicht installiert – openplantbook-care-injector.js fehlt (inject_translations: false? Hardrefresh?)",
+    injectNoInjector: "⚠ Care-Inject nicht installiert – openplantbook-care-injector.js fehlt (inject_translations: true? Hardrefresh?)",
     trTimeout: "⚠ Zeitüberschreitung – der Übersetzungs-Agent hat nicht geantwortet.",
     cacheBadge: (l) => "✓ aus dem Cache (" + l + ")",
   },
@@ -1348,7 +1394,7 @@ const OPB_I18N = {
     injectFail: "⚠ Инжект не выполнен – оригинальный текст остаётся видимым.",
     injectPathOk: "🌼 Путь Flower-Card ✓ активен",
     injectPathBad: "⚠ Путь Flower-Card ✗ неактивен – Injector/Proxy блокирует (подробнее: консоль F12).",
-    injectNoInjector: "⚠ Care-Inject не установлен – нет openplantbook-care-injector.js (inject_translations: false? жёсткое обновление?)",
+    injectNoInjector: "⚠ Care-Inject не установлен – нет openplantbook-care-injector.js (inject_translations: true? жёсткое обновление?)",
     trTimeout: "⚠ Тайм-аут – агент перевода не ответил.",
     cacheBadge: (l) => "✓ из кэша (" + l + ")",
   },
@@ -1442,7 +1488,7 @@ const OPB_I18N = {
     injectFail: "⚠ 注入失败 – 仍显示原文。",
     injectPathOk: "🌼 Flower 卡片路径 ✓ 活跃",
     injectPathBad: "⚠ Flower 卡片路径 ✗ 不活跃 – Injector/Proxy 受阻（详情：控制台 F12）。",
-    injectNoInjector: "⚠ Care-Inject 未安装 – 缺少 openplantbook-care-injector.js（inject_translations: false？强制刷新？）",
+    injectNoInjector: "⚠ Care-Inject 未安装 – 缺少 openplantbook-care-injector.js（inject_translations: true？强制刷新？）",
     trTimeout: "⚠ 超时 – 翻译代理未响应。",
     cacheBadge: (l) => "✓ 来自缓存（" + l + "）",
   },
@@ -1536,7 +1582,7 @@ const OPB_I18N = {
     injectFail: "⚠ Inject failed – original text remains visible.",
     injectPathOk: "🌼 Flower-Card path ✓ active",
     injectPathBad: "⚠ Flower-Card path ✗ inactive – injector/proxy blocked (details: console F12).",
-    injectNoInjector: "⚠ Care-Inject not installed – openplantbook-care-injector.js missing (inject_translations: false? hard refresh?)",
+    injectNoInjector: "⚠ Care-Inject not installed – openplantbook-care-injector.js missing (inject_translations: true? hard refresh?)",
     trTimeout: "⚠ Timeout – the translation agent did not respond.",
     cacheBadge: (l) => "✓ from cache (" + l + ")",
   },
@@ -1631,7 +1677,7 @@ const OPB_I18N = {
     injectFail: "⚠ Échec de l'injection – le texte original reste visible.",
     injectPathOk: "🌼 Chemin Flower-Card ✓ actif",
     injectPathBad: "⚠ Chemin Flower-Card ✗ inactif – injector/proxy bloqué (détails : console F12).",
-    injectNoInjector: "⚠ Care-Inject non installé – openplantbook-care-injector.js manquant (inject_translations : false ? rafraîchissement forcé ?)",
+    injectNoInjector: "⚠ Care-Inject non installé – openplantbook-care-injector.js manquant (inject_translations : true ? rafraîchissement forcé ?)",
     trTimeout: "⚠ Délai dépassé – l'agent de traduction n'a pas répondu.",
     cacheBadge: (l) => "✓ du cache (" + l + ")",
   },
@@ -1725,7 +1771,7 @@ const OPB_I18N = {
     injectFail: "⚠ Error al inyectar – el texto original sigue visible.",
     injectPathOk: "🌼 Ruta Flower-Card ✓ activa",
     injectPathBad: "⚠ Ruta Flower-Card ✗ inactiva – injector/proxy bloqueado (detalles: consola F12).",
-    injectNoInjector: "⚠ Care-Inject no instalado – falta openplantbook-care-injector.js (¿inject_translations: false? ¿refresco forzado?)",
+    injectNoInjector: "⚠ Care-Inject no instalado – falta openplantbook-care-injector.js (¿inject_translations: true? ¿refresco forzado?)",
     trTimeout: "⚠ Tiempo de espera agotado – el agente de traducción no respondió.",
     cacheBadge: (l) => "✓ de la caché (" + l + ")",
   },
@@ -1819,7 +1865,7 @@ const OPB_I18N = {
     injectFail: "⚠ Falha ao injetar – o texto original permanece visível.",
     injectPathOk: "🌼 Caminho Flower-Card ✓ ativo",
     injectPathBad: "⚠ Caminho Flower-Card ✗ inativo – injector/proxy bloqueado (detalhes: console F12).",
-    injectNoInjector: "⚠ Care-Inject não instalado – openplantbook-care-injector.js ausente (inject_translations: false? recarregar?)",
+    injectNoInjector: "⚠ Care-Inject não instalado – openplantbook-care-injector.js ausente (inject_translations: true? recarregar?)",
     trTimeout: "⚠ Tempo esgotado – o agente de tradução não respondeu.",
     cacheBadge: (l) => "✓ do cache (" + l + ")",
   },
@@ -5657,12 +5703,13 @@ class OpbConfigForm extends HTMLElement {
             <input class="cfg-trauto" type="checkbox" ${c.translate_auto ? "checked" : ""}>
             Pflegehinweise automatisch übersetzen (translate_auto)</label>
           <label style="display:flex;align-items:center;gap:8px">
-            <input class="cfg-inject" type="checkbox" ${c.inject_translations !== false ? "checked" : ""}>
-            Flower-Card-Care-Texte übersetzen (inject_translations)</label>
-          <small style="opacity:.7">Übersetzt die Pflegehinweise von Olen's flower-card &amp; Co.
-            im selben Dashboard (gemeinsamer Übersetzungs-Cache + optional KI über
-            translate_auto). Die Datei openplantbook-care-injector.js liegt im selben
-            Repo (HACS-Update genügt).</small>
+            <input class="cfg-inject" type="checkbox" ${c.inject_translations === true ? "checked" : ""}>
+            Flower-Card-Care-Texte übersetzen (inject_translations, Opt-in, Default aus)</label>
+          <small style="opacity:.7">Nur mit Haken: lädt openplantbook-care-injector.js und
+            übersetzt die Pflegehinweise von Olen's flower-card &amp; Co. im selben
+            Dashboard (hass.states-Proxy + Storage-Hook für das ganze Frontend,
+            gemeinsamer Übersetzungs-Cache + optional KI über translate_auto).
+            Die Datei liegt im selben Repo (HACS-Update genügt).</small>
           <label style="display:flex;align-items:center;gap:8px">
             <input class="cfg-showc" type="checkbox" ${c.show_copy_button !== false ? "checked" : ""}>
             Kopieren-Button anzeigen (show_copy_button)</label>
@@ -5899,11 +5946,11 @@ window.__opbTestHooks = {
   rlBlock: function (ms) { opbRLUntil = Date.now() + (ms || 90000); },
 };
 
-/* Diagnose-Marker (v6.8): In der Browser-Konsole `window.__openplantbookVersion`
-   prüfen – muss "6.8.0" sein. Steht dort undefined/6.7.x/6.6/6.5/6.4/6.3/6.2/6.1/6.0/5.2
-   (oder fehlt der Log "v6.8.0 geladen"), dann lädt HA noch ein ALTES Resource
+/* Diagnose-Marker (v6.8.1): In der Browser-Konsole `window.__openplantbookVersion`
+   prüfen – muss "6.8.1" sein. Steht dort undefined/6.8.0/6.7.x/6.6/6.5/6.4/6.3/6.2/6.1/6.0/5.2
+   (oder fehlt der Log "v6.8.1 geladen"), dann lädt HA noch ein ALTES Resource
    bzw. der Browser-Cache liefert eines → Resource austauschen + Hardrefresh.
    Server-Cache-Status: `window.__opbCacheSync.stats()` → mode "active" =
    opb_cache-Integration greift (geräteübergreifender Cache). */
 window.__openplantbookVersion = OPB_VERSION;
-console.info("%c OpenPlantbook-Wiki-Cards v6.8.0 geladen ", "color:#4caf50;font-weight:bold");
+console.info("%c OpenPlantbook-Wiki-Cards v6.8.1 geladen ", "color:#4caf50;font-weight:bold");

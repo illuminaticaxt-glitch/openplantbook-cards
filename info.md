@@ -22,8 +22,8 @@ Two Lovelace cards for the [OpenPlantbook](https://open.plantbook.io/) plant dat
    (`care_*` attributes of the plant entities) in the browser at read time —
    without forking his integration or card. Shares the wiki translation cache
    (AI translations flow in both directions), optional offline dictionary.
-   Runs automatically alongside the wiki card (opt-out:
-   `inject_translations: false`) or standalone.
+   **Opt-in since v6.8.1:** only with `inject_translations: true` alongside
+   a wiki card (default off), or standalone.
 
 **v6.5 highlights:** the ⟳ refresh now bypasses the integration's 24-h cache
 (`cache: false`, busy spinner — before it looked like a no-op), the plant card
@@ -31,6 +31,12 @@ gets a 🎲 manual "random plant" button, API rate limits (HTTP 429) trigger a
 90-s cooldown with a subtle hint instead of an error wave, the library +
 favorites + translations can be exported/imported as JSON across devices,
 and the new blue SVG icons follow the HA Material Design Icons family.
+
+**v6.8.1 highlights:** the care text injector is now explicit opt-in
+(`inject_translations: true`, default off) — no more silent `hass.states`
+Proxy / `Storage.prototype` patch when a wiki card is on a dashboard; see the
+README Care Text Injector section. Install via HACS by searching for
+"OpenPlantbook Cards".
 
 **v6.8.0 highlights:** optional companion integration `opb_cache` (in this repo
 under `integration/opb_cache/`) moves the card cache to your HA server

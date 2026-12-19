@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Cards v6.8.1 – Test-Harness (Care-Injector Opt-in)</title>
+</head>
+<body>
+<h2>OpenPlantbook Cards v6.8.1 – Injector Opt-in (Default aus)</h2>
+<pre id="results">läuft…</pre>
+
+<script>
+/* Fake-Storage, falls localStorage blockiert ist */
+(function () {
+  try { localStorage.setItem("__p", "1"); localStorage.removeItem("__p"); }
+  catch (e) {
+    const mem = {};
+    Object.defineProperty(window, "localStorage", { value: {
+      getItem: (k) => (k in mem ? mem[k] : null),
+      setItem: (k, v) => { mem[k] = String(v); },
+      removeItem: (k) => { delete mem[k]; },
+      clear: () => { Object.keys(mem).forEach((k) => delete mem[k]); },
+    }, configurable: true });
+  }
+})();
+
+/* ── Fixture: Echte Server-Shape (Geldbaum Mama) ── */
+const ORIG_WATERING = "Drought-resistant; water when soil is dry; reduce watering in summer.";
+const PLANT_GELDBAUM = {
+  entity_id: "plant.geldbaum_mama",
+  state: "ok",
+  last_updated: "2026-12-15T10:00:00.000000+00:00",
+  context: { id: "ctx-gm", parent_id: null, user_id: null },
+  attributes: {
+    friendly_name: "Geldbaum mama",
+    species: "Crassula ovata",
+    species_original: "crassula ovata",
+    care_watering: ORIG_WATERING,
+    care_sunlight: "Likes light, tolerates half-shade, dorms in hot summers, place in scattered light",
+    care_soil: "Peat and akadama mixed in a 3:1 ratio",
+    care_pruning: "Remove dead and rotten parts timely.",
+    care_fertilization: "Dilute fertilizers as directed; apply monthly in spring and autumn.",
+  },
+};
+function mkStates() {
+  return { "plant.geldbaum_mama": JSON.parse(JSON.stringify(PLANT_GELDBAUM)) };
+}
+function mkHass() {
+  return {
+    states: mkStates(),
+    language: "de",
+    callService: function () { return Promise.resolve({}); },
+    callWS: function () { return Promise.resolve({ response: { speech: { plain: { speech: "{}" } } } }); },
+  };
+}
+const DE_MAP = { watering: "UI-Trocken.", sunlight: "UI-Licht.", soil: "UI-Erde.",
+  pruning: "UI-Schnitt.", fertilization: "UI-Dünger." };
+function seedCache() {
+  localStorage.setItem("opb_wiki_cache_v2", JSON.stringify({
+    library: {}, favorites: {}, names: {}, history: [],
+    translations: { "crassula ovata|de": { ts: Date.now(), map: DE_MAP } },
+  }));
+  localStorage.setItem("opb_wiki_lang", "de");
+}
+
+/* ── Injector + Wiki-Karte laden (Reihenfolge wie auf dem echten Dashboard) ── */
+let loadedWiki = false, loadedInject = false;
+const s0 = document.createElement("script");
+s0.src = "../openplantbook-care-injector.js";
+s0.onload = function () { loadedInject = true; };
+s0.onerror = function () { window.__injectLoadError = true; };
+document.head.appendChild(s0);
+const s1 = document.createElement("script");
+s1.src = "../openplantbook-wiki-card.js";
+s1.onload = function () { loadedWiki = true; setTimeout(runTests, 150); };
+s1.onerror = function () { document.getElementById("results").textContent = "wiki-card nicht geladen"; };
+document.head.appendChild(s1);
+
+async function runTests() {
+  const R = [];
+  const ok = (name, cond, info) => R.push({ name: name, pass: !!cond, info: info || "" });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const I = window.__openplantbookCareInjector;
+  try {
+    /* ── T0: Versionen (Release v6.8.1) ── */
+    ok("T00 wiki 6.8.1 + injector 1.2.x geladen", loadedWiki && loadedInject
+       && window.__openplantbookVersion === "6.8.1"
+       && /^1\.2\.\d+$/.test(String((I || {}).version || "")),
+       "wiki=" + window.__openplantbookVersion + " inj=" + (I || {}).version);
+
+    /* ── T10: Default (kein inject_translations) → NICHT installiert ── */
+    I.uninstall(); seedCache();
+    const hass1 = mkHass();
+    const card1 = document.createElement("openplantbook-wiki-card");
+    card1.setConfig({ type: "custom:openplantbook-wiki-card", language: "de" });
+    document.body.appendChild(card1);
+    card1.hass = hass1;
+    await wait(120);
+    const st1 = I.stats();
+    ok("T10a Default: Injector nicht installiert", st1.installed === false && st1.proxyActive === false,
+       JSON.stringify(st1));
+    ok("T10b Default: care_watering bleibt Englisch (kein Proxy)",
+       hass1.states["plant.geldbaum_mama"].attributes.care_watering === ORIG_WATERING);
+
+    /* ── T11: Explizites false → NICHT installiert ── */
+    I.uninstall(); seedCache();
+    const hass2 = mkHass();
+    const card2 = document.createElement("openplantbook-wiki-card");
+    card2.setConfig({ type: "custom:openplantbook-wiki-card", language: "de", inject_translations: false });
+    document.body.appendChild(card2);
+    card2.hass = hass2;
+    await wait(120);
+    ok("T11a inject_translations:false → nicht installiert", I.stats().installed === false);
+    ok("T11b care_watering bleibt Englisch",
+       hass2.states["plant.geldbaum_mama"].attributes.care_watering === ORIG_WATERING);
+
+    /* ── T12: Explizites true → installiert + übersetzt ── */
+    I.uninstall(); seedCache();
+    const hass3 = mkHass();
+    const card3 = document.createElement("openplantbook-wiki-card");
+    card3.setConfig({ type: "custom:openplantbook-wiki-card", language: "de", inject_translations: true });
+    document.body.appendChild(card3);
+    card3.hass = hass3;
+    await wait(120);
+    const st3 = I.stats();
+    ok("T12a inject_translations:true → installiert", st3.installed === true && st3.proxyActive === true,
+       JSON.stringify(st3));
+    ok("T12b Proxy übersetzt care_watering",
+       hass3.states["plant.geldbaum_mama"].attributes.care_watering === DE_MAP.watering);
+
+    /* ── T13: Wieder aus → deinstalliert, Original zurück ── */
+    card3.setConfig({ type: "custom:openplantbook-wiki-card", language: "de", inject_translations: false });
+    card3.hass = hass3;
+    await wait(120);
+    ok("T13a Deaktivierung → deinstalliert", I.stats().installed === false);
+    ok("T13b care_watering wieder Englisch",
+       hass3.states["plant.geldbaum_mama"].attributes.care_watering === ORIG_WATERING);
+
+    /* ── T14: Wieder an → installiert sich erneut ── */
+    card3.setConfig({ type: "custom:openplantbook-wiki-card", language: "de", inject_translations: true });
+    card3.hass = hass3;
+    await wait(120);
+    ok("T14a Re-Aktivierung → wieder installiert", I.stats().installed === true && I.stats().proxyActive === true);
+    ok("T14b Proxy übersetzt wieder",
+       hass3.states["plant.geldbaum_mama"].attributes.care_watering === DE_MAP.watering);
+
+    /* ── T15: Zweite Karte ohne Opt-in deinstalliert NICHT ── */
+    const hass4 = mkHass();
+    const card4 = document.createElement("openplantbook-wiki-card");
+    card4.setConfig({ type: "custom:openplantbook-wiki-card", language: "de" }); // kein Opt-in
+    document.body.appendChild(card4);
+    card4.hass = hass4;
+    await wait(120);
+    ok("T15a Zweite Karte ohne Opt-in: Injector bleibt (card3 aktiviert)", I.stats().installed === true);
+    /* ── T16: Letzte aktivierte Karte deaktiviert → deinstalliert ── */
+    card3.setConfig({ type: "custom:openplantbook-wiki-card", language: "de", inject_translations: false });
+    card3.hass = hass3;
+    await wait(120);
+    ok("T16a Keine Karte mehr aktiviert → deinstalliert", I.stats().installed === false);
+
+    card1.remove(); card2.remove(); card3.remove(); card4.remove();
+  } catch (e) {
+    R.push({ name: "EXCEPTION", pass: false, info: (e && e.stack) || String(e) });
+  }
+  const passed = R.filter((r) => r.pass).length;
+  document.getElementById("results").textContent = passed + "/" + R.length + " Tests bestanden\n"
+    + R.map((r) => (r.pass ? "✓ " : "✗ ") + r.name + (r.info ? " — " + r.info : "")).join("\n");
+}
+</script>
+</body>
+</html>

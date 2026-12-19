@@ -17,7 +17,9 @@ in the frontend · works fully offline with cached data.
 Since v6.4 a **care text injector** translates the care hints of Olen's
 [Flower Card](https://github.com/Olen/homeassistant-plant) in the browser —
 without forking his integration or card, using the wiki's shared translation
-cache and optionally AI.
+cache and optionally AI. It is **explicitly opt-in** since v6.8.1
+(`inject_translations: true`, default off — see the Care Text Injector
+section below).
 
 ---
 
@@ -195,9 +197,20 @@ fork of Olen's integration or card, no backend changes:
   the injector's new `refreshNow()`, so the Flower Cards update IMMEDIATELY
   (no waiting for the 30 s poll). Language = the runtime dropdown choice.
 
-It activates automatically whenever a wiki card is on the same dashboard
-(opt-out: `inject_translations: false`) and can also run standalone without any
-wiki card — see the configuration section below.
+It does **not** activate on its own. With a wiki card on the dashboard it only
+activates when you explicitly opt in with `inject_translations: true` (opt-in,
+default off since v6.8.1; previously it was on by default). It can also run
+standalone without any wiki card — see the configuration section below.
+
+**What enabling it changes in the browser (why it is opt-in):** installing
+the injector replaces the shared frontend `hass.states` property with a
+getter that returns a `Proxy`, so every card and dialog in that browser
+sees rewritten `care_*` attributes on read, and it patches
+`Storage.prototype.setItem` / `removeItem` for the whole frontend to notice
+wiki-card cache writes live. The original entity state is never changed and
+`uninstall()` (or switching `inject_translations` back off) restores both.
+Only enable it if you actually want Flower Cards on the dashboard to show
+translated care hints.
 
 ---
 
@@ -220,16 +233,23 @@ wiki card — see the configuration section below.
 
 ## 🚀 Installation
 
-### Via HACS (recommended)
-1. HACS → ⋮ → **Custom repositories** → add
-   `https://github.com/illuminaticaxt-glitch/openplantbook-cards` with category
-   **Dashboard** → Add.
-2. Install **OpenPlantbook Cards**.
+### Via HACS (recommended — default catalog)
+1. Open **HACS** and search for **"OpenPlantbook Cards"** (Frontend).
+2. Download / install **OpenPlantbook Cards** and pick the latest release.
 3. Restart Home Assistant (or hard-refresh the frontend).
    Newer HACS versions register the Lovelace resource automatically; otherwise
    add it manually under *Settings → Dashboards → ⋮ → Resources*:
    URL `/hacsfiles/openplantbook-cards/openplantbook-wiki-card.js`,
    type **JavaScript Module**.
+
+### Via HACS as a custom repository (alternative)
+If you cannot find it in the default catalog (e.g. on an older HACS
+install), add it manually instead:
+1. HACS → ⋮ → **Custom repositories** → add
+   `https://github.com/illuminaticaxt-glitch/openplantbook-cards` with category
+   **Dashboard** → Add.
+2. Install **OpenPlantbook Cards**.
+3. Restart Home Assistant (or hard-refresh the frontend).
 
 ### Manual
 1. Download `openplantbook-wiki-card.js`.
@@ -244,8 +264,8 @@ wiki card — see the configuration section below.
 
 ### Verify the loaded version
 Browser console: `window.__openplantbookVersion` must show the current version
-(e.g. `"6.7.0"`), and the console must print
-`OpenPlantbook-Wiki-Cards v6.7.0 geladen` (injector: `🌐 Care-Inject v1.1.0` in
+(e.g. `"6.8.1"`), and the console must print
+`OpenPlantbook-Wiki-Cards v6.8.1 geladen` (injector: `🌐 Care-Inject v1.2.0` in
 the console / `window.__openplantbookCareInjector.version`).
 
 ---
@@ -266,7 +286,7 @@ library_refresh_days: 30
 library_langs: [de, ru]
 agent: conversation.gemma3fix
 translate_auto: false
-inject_translations: true
+inject_translations: true  # opt-in (default: off) — see table below
 inject_button: auto
 show_copy_button: true
 ```
@@ -283,8 +303,8 @@ show_copy_button: true
 | `library_langs` | – | Power users: YAML list of extra languages. Translation + common names are generated for EACH listed language in the background — one LLM request per language (costs tokens!). Valid: `ru de zh en fr es pt` |
 | `agent` | system assistant | MUST be a conversation agent entity (domain `conversation`, e.g. an "Ollama Conversation" entity — NOT an "AI Task" entity!). `conversation/process` accepts no plain LLM/AI-task entities |
 | `translate_auto` | `false` | Auto-translate care texts in detail/modal view when translatable |
-| `inject_translations` | `true` | 🆕 v6.4: Translate Olen's Flower Card care hints on the same dashboard (care text injector, opt-out). Uses the shared translation cache + optionally AI via `translate_auto` — details: header of `openplantbook-care-injector.js` and the section below |
-| `inject_button` | `auto` | 🆕 v6.7: the 🔌 button in detail view + modal (translate care texts of the opened plant and inject them into the Flower Cards). `auto`: shown whenever the care injector is loaded; `true`: always shown; `false`: hidden |
+| `inject_translations` | `false` | Opt-in since v6.8.1 (default off; previously on by default): only with `true` does the wiki card load and install the care text injector, translating Olen's Flower Card care hints on the same dashboard (shared `hass.states` Proxy + `Storage.prototype` patch — see the Care Text Injector section). Uses the shared translation cache + optionally AI via `translate_auto` — details: header of `openplantbook-care-injector.js` and the section below |
+| `inject_button` | `auto` | 🆕 v6.7: the 🔌 button in detail view + modal (translate care texts of the opened plant and inject them into the Flower Cards). `auto`: shown whenever the care injector is loaded (needs `inject_translations: true` or the standalone injector card); `true`: always shown; `false`: hidden |
 | `show_copy_button` | `true` | Show the 📋 copy button in detail view/modal (copies one plaintext block; `execCommand` fallback for insecure contexts) |
 
 > **Removed in v6:** `initial_query` (prefilled start search). Existing cards
@@ -443,6 +463,9 @@ tests/test-v65-ui.html          v6.5 UI (icons, real refresh, random button,
                                 rate-limit cooldown, export/import) — 27/27
 tests/test-v66-library.html     v6.6 auto library restore (entity seeding,
                                 tombstones, export/import merge) — 24/24
+tests/test-v681-optin.html      v6.8.1 care-injector opt-in (default off,
+                                explicit true installs, disable uninstalls,
+                                multi-card) — 13/13
 ```
 
 Open them in any browser (headless Edge with `--virtual-time-budget` works

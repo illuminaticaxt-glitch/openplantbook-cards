@@ -206,7 +206,9 @@ async function runTests() {
     const server18 = mkServer();
     const hass18 = mkHass(server18);
     const card = document.createElement("openplantbook-wiki-card");
-    card.setConfig({ type: "custom:openplantbook-wiki-card", language: "de" });
+    // v6.8.1: Injector ist Opt-in (Default aus) – hier explizit aus,
+    // damit der Sync-Test keine Proxy-/Storage-Patches mitbekommt
+    card.setConfig({ type: "custom:openplantbook-wiki-card", language: "de", inject_translations: false });
     document.body.appendChild(card);
     card.hass = hass18;
     await wait(300);
