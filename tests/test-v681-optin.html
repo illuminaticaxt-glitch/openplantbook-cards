@@ -81,9 +81,9 @@ async function runTests() {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const I = window.__openplantbookCareInjector;
   try {
-    /* ── T0: Versionen (Release v6.8.1) ── */
-    ok("T00 wiki 6.8.1 + injector 1.2.x geladen", loadedWiki && loadedInject
-       && window.__openplantbookVersion === "6.8.1"
+    /* ── T0: Versionen (Release v6.8.x, Injector-Opt-in seit v6.8.1) ── */
+    ok("T00 wiki 6.8.x + injector 1.2.x geladen", loadedWiki && loadedInject
+       && /^6\.8\.\d+$/.test(String(window.__openplantbookVersion || ""))
        && /^1\.2\.\d+$/.test(String((I || {}).version || "")),
        "wiki=" + window.__openplantbookVersion + " inj=" + (I || {}).version);
 

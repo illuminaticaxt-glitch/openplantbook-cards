@@ -70,6 +70,14 @@
  *     keine Fehler – die Karte prüft per WS-Ping und schaltet still zurück.
  *   Diagnose: Konsole „Server-Cache aktiv“ + `window.__opbCacheSync`.
  *
+ * ── NEU in v6.8.2 ───────────────────────────────────────────────────────
+ * • opbFetch KEIN CALL-STURM MEHR (HACS-Review, frenck, non-blocking):
+ *   _render()/opbDetailHtml() riefen opbFetch bei JEDEM hass-Update auf;
+ *   fehlte die Entität (Rate-Limit / unbekannte Pflanze), wurde
+ *   openplantbook.get endlos neu angeworfen. opbFetch prüft jetzt den
+ *   Rate-Limit-Cooldown (opbRLActive), registriert Fehler via opbRLError
+ *   und versucht pro Pflanze nur einmal (in-flight + 30-s-Abstand).
+ *
  * ── NEU in v6.8.1 ───────────────────────────────────────────────────────
  * • CARE-INJECTOR NUR NOCH OPT-IN (HACS-Default-Review): `inject_translations`
  *   ist jetzt Default AUS. Ohne explizites `inject_translations: true` lädt
@@ -566,7 +574,7 @@
  * Übersetzungen werden erkannt und mit partial/missing markiert (s. o.).
  */
 
-const OPB_VERSION = "6.8.1"; // Diagnose-Marker (window.__openplantbookVersion)
+const OPB_VERSION = "6.8.2"; // Diagnose-Marker (window.__openplantbookVersion)
 const OPB_DOMAIN = "openplantbook";
 const OPB_SEARCH = "openplantbook.search_result";
 const OPB_CACHE_KEY = "opb_wiki_cache_v2";
@@ -1178,26 +1186,46 @@ function opbSig(obj) {
 /* v6.3 (B3): get-Service-Aufruf mit Fehler-Abfang. Die Integration wirft bei
    Rate-Limit/Auth/Race (Z.543 KeyError) – eine unbehandelte Reject-Promise
    ergibt den HA-Toast + Endlos-Zustand. `onError(err)` ist optional (Karten
-   mit eigener Fehler-UI). */
+   mit eigener Fehler-UI).
+   v6.8.2 (HACS-Review, frenck): _render() + opbDetailHtml() rufen opbFetch
+   bei JEDEM hass-Update auf – ohne Guard wurde openplantbook.get bei
+   fehlender Entität (Rate-Limit / unbekannte Pflanze) endlos neu
+   angeworfen. Jetzt: (1) Rate-Limit-Cooldown (opbRLActive) wird
+   respektiert, (2) Fehler werden via opbRLError registriert (schärft den
+   Cooldown), (3) ein Versuch pro Pflanze: in-flight + 30-s-Abstand, statt
+   eines Calls pro hass-Tick. */
+const OPB_FETCH_RETRY_MS = 30000; // v6.8.2: Mindestabstand zwischen zwei opbFetch-Versuchen pro Pflanze
+const opbFetchPending = new Set(); // species mit laufendem get-Aufruf
+const opbFetchLast = {}; // species -> Zeitstempel des letzten Versuchs
 function opbFetch(hass, species, onError) {
   const ent = opbEntityId(species);
-  if (!hass.states[ent]) {
-    let p;
-    try {
-      p = hass.callService(OPB_DOMAIN, "get", { species, include: "care" });
-    } catch (e) {
-      console.info("[openplantbook] openplantbook.get nicht aufrufbar ("
-        + species + "):", e && e.message);
-      if (onError) onError(e);
-      return;
-    }
-    if (p && typeof p.catch === "function") {
-      p.catch((err) => {
-        console.info("[openplantbook] openplantbook.get fehlgeschlagen ("
-          + species + "):", err && (err.message || err));
-        if (onError) onError(err);
-      });
-    }
+  if (hass.states[ent]) return;
+  if (opbRLActive()) return; // Rate-Limit-Cooldown: kein Call-Sturm
+  if (opbFetchPending.has(species)) return;
+  if (Date.now() - (opbFetchLast[species] || 0) < OPB_FETCH_RETRY_MS) return;
+  opbFetchLast[species] = Date.now();
+  opbFetchPending.add(species);
+  let p;
+  try {
+    p = hass.callService(OPB_DOMAIN, "get", { species, include: "care" });
+  } catch (e) {
+    opbFetchPending.delete(species);
+    console.info("[openplantbook] openplantbook.get nicht aufrufbar ("
+      + species + "):", e && e.message);
+    opbRLError(e);
+    if (onError) onError(e);
+    return;
+  }
+  if (p && typeof p.then === "function") {
+    p.then(() => { opbFetchPending.delete(species); }, (err) => {
+      opbFetchPending.delete(species);
+      console.info("[openplantbook] openplantbook.get fehlgeschlagen ("
+        + species + "):", err && (err.message || err));
+      opbRLError(err);
+      if (onError) onError(err);
+    });
+  } else {
+    opbFetchPending.delete(species);
   }
 }
 
@@ -5940,17 +5968,18 @@ window.__opbTestHooks = {
   injectFailText: opbInjectFailText,
   injectVerifyPath: opbInjectVerifyPath, // v6.7.1
   detailHtml: opbDetailHtml,
+  fetch: opbFetch, // v6.8.2: Dedupe-/Cooldown-Test
   rlActive: opbRLActive,
   rlUntil: function () { return opbRLUntil; },
   rlIsRateErr: opbRLIsRateErr,
   rlBlock: function (ms) { opbRLUntil = Date.now() + (ms || 90000); },
 };
 
-/* Diagnose-Marker (v6.8.1): In der Browser-Konsole `window.__openplantbookVersion`
-   prüfen – muss "6.8.1" sein. Steht dort undefined/6.8.0/6.7.x/6.6/6.5/6.4/6.3/6.2/6.1/6.0/5.2
-   (oder fehlt der Log "v6.8.1 geladen"), dann lädt HA noch ein ALTES Resource
+/* Diagnose-Marker (v6.8.2): In der Browser-Konsole `window.__openplantbookVersion`
+   prüfen – muss "6.8.2" sein. Steht dort undefined/6.8.1/6.8.0/6.7.x/6.6/6.5/6.4/6.3/6.2/6.1/6.0/5.2
+   (oder fehlt der Log "v6.8.2 geladen"), dann lädt HA noch ein ALTES Resource
    bzw. der Browser-Cache liefert eines → Resource austauschen + Hardrefresh.
    Server-Cache-Status: `window.__opbCacheSync.stats()` → mode "active" =
    opb_cache-Integration greift (geräteübergreifender Cache). */
 window.__openplantbookVersion = OPB_VERSION;
-console.info("%c OpenPlantbook-Wiki-Cards v6.8.1 geladen ", "color:#4caf50;font-weight:bold");
+console.info("%c OpenPlantbook-Wiki-Cards v6.8.2 geladen ", "color:#4caf50;font-weight:bold");

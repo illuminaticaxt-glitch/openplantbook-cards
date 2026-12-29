@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Cards v6.8.2 – Test-Harness (opbFetch Dedupe + Cooldown)</title>
+</head>
+<body>
+<h2>OpenPlantbook Cards v6.8.2 – opbFetch: ein Versuch pro Pflanze</h2>
+<pre id="results">läuft…</pre>
+
+<script>
+/* Fake-Storage, falls localStorage blockiert ist */
+(function () {
+  try { localStorage.setItem("__p", "1"); localStorage.removeItem("__p"); }
+  catch (e) {
+    const mem = {};
+    Object.defineProperty(window, "localStorage", { value: {
+      getItem: (k) => (k in mem ? mem[k] : null),
+      setItem: (k, v) => { mem[k] = String(v); },
+      removeItem: (k) => { delete mem[k]; },
+      clear: () => { Object.keys(mem).forEach((k) => delete mem[k]); },
+    }, configurable: true });
+  }
+})();
+
+function mkHass(states, behavior) {
+  const calls = { get: 0, bySpecies: {} };
+  return {
+    states: states || {},
+    language: "de",
+    calls: calls,
+    callService: function (domain, service, payload) {
+      if (service === "get") {
+        calls.get++;
+        calls.bySpecies[payload.species] = (calls.bySpecies[payload.species] || 0) + 1;
+      }
+      return behavior ? behavior(payload) : Promise.resolve({});
+    },
+    callWS: function () { return Promise.resolve({}); },
+  };
+}
+
+let loaded = false;
+const s1 = document.createElement("script");
+s1.src = "../openplantbook-wiki-card.js";
+s1.onload = function () { loaded = true; setTimeout(runTests, 150); };
+s1.onerror = function () { document.getElementById("results").textContent = "wiki-card nicht geladen"; };
+document.head.appendChild(s1);
+
+async function runTests() {
+  const R = [];
+  const ok = (name, cond, info) => R.push({ name: name, pass: !!cond, info: info || "" });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const H = window.__opbTestHooks || {};
+  try {
+    /* ── T0: Version + Hooks ── */
+    ok("T00 wiki 6.8.2 + fetch-Hook", loaded && window.__openplantbookVersion === "6.8.2"
+       && typeof H.fetch === "function" && typeof H.rlActive === "function",
+       "version=" + window.__openplantbookVersion);
+
+    /* ── T10: Dedupe – 3x rufen (wie _render bei jedem hass-Update) = 1 Call ── */
+    const hass1 = mkHass({}, () => Promise.resolve({}));
+    H.fetch(hass1, "crassula ovata");
+    H.fetch(hass1, "crassula ovata");
+    H.fetch(hass1, "crassula ovata");
+    await wait(60);
+    H.fetch(hass1, "crassula ovata"); // nach Resolve: 30-s-Fenster blockt
+    ok("T10a Mehrfach-Call = genau 1 openplantbook.get", hass1.calls.get === 1,
+       JSON.stringify(hass1.calls));
+
+    /* ── T11: Entität existiert → kein Call ── */
+    const hass2 = mkHass({ "openplantbook.crassula_ovata": { entity_id: "openplantbook.crassula_ovata", state: "ok", attributes: {} } });
+    H.fetch(hass2, "crassula ovata");
+    await wait(30);
+    ok("T11 Entität da → kein get-Call", hass2.calls.get === 0);
+
+    /* ── T12: Nicht-Rate-Fehler → onError, KEIN Cooldown, kein Retry-Sturm ── */
+    let err12 = null;
+    const hass3 = mkHass({}, () => Promise.reject(new Error("Service unavailable")));
+    H.fetch(hass3, "monstera deliciosa", (e) => { err12 = e; });
+    H.fetch(hass3, "monstera deliciosa");
+    await wait(60);
+    ok("T12a Fehler → nur 1 Call", hass3.calls.get === 1);
+    ok("T12b onError erhalten", !!err12 && /Service unavailable/.test(err12.message));
+    ok("T12c Nicht-Rate-Fehler → kein Cooldown", H.rlActive() === false);
+
+    /* ── T13: Rate-Limit (429) → Cooldown scharf, weiterer Call blockiert ── */
+    const hass4 = mkHass({}, () => Promise.reject(new Error("HTTP 429 throttled")));
+    H.fetch(hass4, "diphylleia grayi");
+    await wait(60);
+    ok("T13a Rate-Limit → Cooldown aktiv", H.rlActive() === true);
+    ok("T13b Rate-Limit → nur 1 Call", hass4.calls.get === 1);
+    H.fetch(hass4, "diphylleia grayi");
+    await wait(30);
+    ok("T13c Im Cooldown → kein weiterer Call", hass4.calls.get === 1);
+
+    /* ── T14: Cooldown gilt auch für NEUE Pflanzen ── */
+    const hass5 = mkHass({}, () => Promise.resolve({}));
+    H.fetch(hass5, "aloe vera");
+    await wait(30);
+    ok("T14 Cooldown → neue Pflanze bekommt keinen Call", hass5.calls.get === 0);
+  } catch (e) {
+    R.push({ name: "EXCEPTION", pass: false, info: (e && e.stack) || String(e) });
+  }
+  const passed = R.filter((r) => r.pass).length;
+  document.getElementById("results").textContent = passed + "/" + R.length + " Tests bestanden\n"
+    + R.map((r) => (r.pass ? "✓ " : "✗ ") + r.name + (r.info ? " — " + r.info : "")).join("\n");
+}
+</script>
+</body>
+</html>

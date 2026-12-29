@@ -1,6 +1,23 @@
 # Changelog
 
-OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → … → v6.7.0 → v6.7.1 → v6.8.0 → v6.8.1
+OpenPlantbook Wiki & Plant Cards – v5.2 → v6 → … → v6.7.0 → v6.7.1 → v6.8.0 → v6.8.1 → v6.8.2
+
+## ✨ v6.8.2 (opbFetch: kein Call-Sturm mehr bei fehlender Entität – HACS-Review, frenck)
+
+### 🔁 Detailansicht rief `openplantbook.get` bei jedem hass-Update erneut auf
+- **Ursache:** `_render()` und `opbDetailHtml()` stießen `opbFetch` bei jedem
+  hass-Update an. Existierte die Entität nicht (Rate-Limit / unbekannte
+  Pflanze), wurde `openplantbook.get` unbegrenzt oft neu angeworfen –
+  `opbFetch` kannte weder den Rate-Limit-Cooldown noch eine
+  Fehlerspeicherung.
+- **Fix:** `opbFetch` prüft jetzt `opbRLActive()` (Cooldown → kein Call),
+  registriert Fehler via `opbRLError()` (schärft den Cooldown bei
+  429/throttled) und versucht pro Pflanze nur einmal: in-flight-Guard +
+  30-s-Mindestabstand statt eines Calls pro hass-Tick.
+- **Tests:** Neuer Harness `tests/test-v682-fetch.html` (Dedupe in-flight +
+  30-s-Fenster, Rate-Limit → Cooldown + kein weiterer Call, Entität da →
+  kein Call). Bestehend grün: v6.8.1-Harness 13/13 u. a. Version
+  `OPB_VERSION` → 6.8.2.
 
 ## ✨ v6.8.1 (Care-Injector nur noch Opt-in – HACS-Default-Review)
 

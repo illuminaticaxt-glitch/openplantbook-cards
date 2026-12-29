@@ -264,8 +264,8 @@ install), add it manually instead:
 
 ### Verify the loaded version
 Browser console: `window.__openplantbookVersion` must show the current version
-(e.g. `"6.8.1"`), and the console must print
-`OpenPlantbook-Wiki-Cards v6.8.1 geladen` (injector: `🌐 Care-Inject v1.2.0` in
+(e.g. `"6.8.2"`), and the console must print
+`OpenPlantbook-Wiki-Cards v6.8.2 geladen` (injector: `🌐 Care-Inject v1.2.0` in
 the console / `window.__openplantbookCareInjector.version`).
 
 ---
@@ -466,6 +466,8 @@ tests/test-v66-library.html     v6.6 auto library restore (entity seeding,
 tests/test-v681-optin.html      v6.8.1 care-injector opt-in (default off,
                                 explicit true installs, disable uninstalls,
                                 multi-card) — 13/13
+tests/test-v682-fetch.html      v6.8.2 opbFetch dedupe + rate-limit
+                                cooldown (one attempt per plant) — see changelog
 ```
 
 Open them in any browser (headless Edge with `--virtual-time-budget` works
